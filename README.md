@@ -8,7 +8,7 @@ A persistent, autonomous artificial world. It lives in the cloud, advances about
 
 | Phase | Scope | State |
 |---|---|---|
-| 1 | Infrastructure, living planet (terrain, climate, vegetation, storms, drought, wildfire), cloud runner, login, 3D viewer, PWA shell | Built |
+| 1 | Infrastructure, living planet (terrain, climate, vegetation, storms, drought, wildfire), cloud runner, login, 3D viewer, PWA shell | Deployed 26 Nov 2026 |
 | 2 | Creatures, movement, food, reproduction, ecosystem | Planned |
 | 3 | Genetics, mutation, selection, speciation, extinction | Planned |
 | 4 | Memory, learning, social behaviour, construction | Planned |
