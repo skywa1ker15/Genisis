@@ -11,6 +11,7 @@
     "test": "vitest run",
     "build": "npm run build -w @genesis/web",
     "dev": "npm run dev -w @genesis/web",
+    "deploy": "npm run build && wrangler pages deploy --project-name genesis-world --branch main",
     "simulate": "tsx apps/runner/src/main.ts",
     "simulate:local": "tsx apps/runner/src/main.ts --local .local/world.sqlite",
     "export": "tsx apps/runner/src/export.ts",

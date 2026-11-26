@@ -1,5 +1,20 @@
 # Operations
 
+## How it is deployed
+
+GENESIS is a **Cloudflare Pages** project (`genesis-world`): the built app in `apps/web/dist` plus the API in `functions/`. It is not a Worker.
+
+- Publishing is done by the GitHub Actions workflow *Verify and deploy*, which runs the checks, applies database migrations and then runs `wrangler pages deploy`. Nothing needs to be built by Cloudflare.
+- Do **not** connect this repository to a Worker in the Cloudflare dashboard ("Import a repository", Workers Builds). That flow runs `npx wrangler deploy`, which is the Worker command and fails in this repository by design.
+- To publish by hand: `npm run deploy` (needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment).
+
+| Setting | Value |
+|---|---|
+| Application package | `@genesis/web` in `apps/web` |
+| Build command | `npm run build` (from the repository root) |
+| Output directory | `apps/web/dist` |
+| Deploy command | `npx wrangler pages deploy --project-name genesis-world --branch main` |
+
 ## Is the world running?
 
 - **In the app:** Settings → Recent cloud runs, and "Last advanced" under Simulation.
