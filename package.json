@@ -1,0 +1,27 @@
+{
+  "name": "genesis",
+  "private": true,
+  "version": "0.1.0",
+  "description": "GENESIS — a persistent, autonomous artificial-life world",
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/web/tsconfig.json",
+    "test": "vitest run",
+    "build": "npm run build -w @genesis/web",
+    "dev": "npm run dev -w @genesis/web",
+    "simulate": "tsx apps/runner/src/main.ts",
+    "simulate:local": "tsx apps/runner/src/main.ts --local .local/world.sqlite",
+    "export": "tsx apps/runner/src/export.ts",
+    "verify": "npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261123.1",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0",
+    "wrangler": "^4.0.0"
+  }
+}

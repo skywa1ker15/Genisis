@@ -1,0 +1,155 @@
+/** Read-only views of the world: biomes, statistics, place names, cell inspection. */
+import { worldDate } from './core.ts';
+import { SEA_LEVEL, Water } from './worldgen.ts';
+import { seasonalOffset, temperatureAt } from './environment.ts';
+import { capacity, type World } from './world.ts';
+
+export const BIOMES = [
+  'Ocean',
+  'Lake',
+  'River',
+  'Beach',
+  'Desert',
+  'Scrubland',
+  'Grassland',
+  'Forest',
+  'Taiga',
+  'Rainforest',
+  'Wetland',
+  'Tundra',
+  'Bare rock',
+  'Snow and ice',
+] as const;
+export type BiomeName = (typeof BIOMES)[number];
+
+/** Biome index (into BIOMES) of a cell, derived from its current state. */
+export function biomeAt(world: World, i: number): number {
+  const { stat } = world;
+  const w = stat.water[i];
+  if (w === Water.Ocean) return 0;
+  if (w === Water.Lake) return 1;
+  if (w === Water.River) return 2;
+  const t = stat.baseTemp[i];
+  const v = world.vegetation[i];
+  const m = world.moisture[i];
+  if (t < -7) return 13;
+  if (stat.height[i] < SEA_LEVEL + 0.006) return 3;
+  if (v >= 120) return t < 5 ? 8 : t > 19 && m > 140 ? 9 : 7;
+  if (m > 160 && stat.slope[i] < 0.15 && stat.waterProx[i] > 40) return 10;
+  if (v >= 45) return t < 1 ? 11 : 6;
+  if (stat.slope[i] > 0.6 || stat.height[i] > 0.8) return 12;
+  if (t < 1) return 11;
+  return stat.rainBase[i] < 0.2 ? 4 : 5;
+}
+
+export interface WorldStats {
+  tick: number;
+  landCells: number;
+  /** Share of land carrying meaningful vegetation (biomass ≥ 40). */
+  vegCover: number;
+  meanBiomass: number;
+  meanMoisture: number;
+  meanSoil: number;
+  meanTemp: number;
+  burningCells: number;
+  activeFires: number;
+  activeStorms: number;
+  drought: boolean;
+  biomes: Record<string, number>;
+}
+
+export function computeStats(world: World): WorldStats {
+  const { stat } = world;
+  const land = stat.land;
+  let veg = 0;
+  let bio = 0;
+  let moist = 0;
+  let soil = 0;
+  let temp = 0;
+  const counts = new Array<number>(BIOMES.length).fill(0);
+  const n = world.size * world.size;
+  for (let i = 0; i < n; i++) counts[biomeAt(world, i)]++;
+  const off = seasonalOffset(worldDate(world.tick).yearPhase);
+  for (let k = 0; k < land.length; k++) {
+    const i = land[k];
+    if (world.vegetation[i] >= 40) veg++;
+    bio += world.vegetation[i];
+    moist += world.moisture[i];
+    soil += world.soil[i];
+    temp += stat.baseTemp[i] + off;
+  }
+  const L = Math.max(1, land.length);
+  const biomes: Record<string, number> = {};
+  BIOMES.forEach((b, k) => (biomes[b] = counts[k]));
+  return {
+    tick: world.tick,
+    landCells: land.length,
+    vegCover: +(veg / L).toFixed(4),
+    meanBiomass: +(bio / L).toFixed(2),
+    meanMoisture: +(moist / L).toFixed(2),
+    meanSoil: +(soil / L).toFixed(2),
+    meanTemp: +(temp / L).toFixed(2),
+    burningCells: world.burnCells.length,
+    activeFires: world.fires.length,
+    activeStorms: world.storms.length,
+    drought: world.drought.active,
+    biomes,
+  };
+}
+
+/** A human-readable name for where a cell is, e.g. "north-western highlands". */
+export function regionName(world: World, x: number, y: number): string {
+  const s = world.size;
+  const ns = y < s / 3 ? 'north' : y >= (2 * s) / 3 ? 'south' : '';
+  const ew = x < s / 3 ? 'west' : x >= (2 * s) / 3 ? 'east' : '';
+  const dir = ns && ew ? `${ns}-${ew}ern` : ns || ew ? `${ns || ew}ern` : 'central';
+  const i = y * s + x;
+  const h = world.stat.height[i];
+  const b = biomeAt(world, i);
+  let terrain = 'lands';
+  if (b === 0) terrain = 'seas';
+  else if (h > 0.74) terrain = 'mountains';
+  else if (h > 0.58) terrain = 'highlands';
+  else if (b === 7 || b === 8 || b === 9) terrain = 'forests';
+  else if (b === 4) terrain = 'desert';
+  else if (b === 10) terrain = 'wetlands';
+  else if (b === 6 || b === 5) terrain = 'plains';
+  else if (b === 3) terrain = 'coast';
+  else if (b === 11 || b === 13) terrain = 'tundra';
+  return `${dir} ${terrain}`;
+}
+
+export interface CellInfo {
+  x: number;
+  y: number;
+  biome: BiomeName;
+  region: string;
+  /** Metres above sea level on a nominal 6 km relief scale. */
+  elevationM: number;
+  temperatureC: number;
+  moisture: number;
+  vegetation: number;
+  soil: number;
+  capacity: number;
+  burning: boolean;
+  water: 'land' | 'ocean' | 'lake' | 'river';
+}
+
+export function describeCell(world: World, x: number, y: number): CellInfo {
+  const i = y * world.size + x;
+  const { stat } = world;
+  return {
+    x,
+    y,
+    biome: BIOMES[biomeAt(world, i)],
+    region: regionName(world, x, y),
+    elevationM: Math.round((stat.height[i] - SEA_LEVEL) * 6000),
+    temperatureC: +temperatureAt(world, i).toFixed(1),
+    moisture: world.moisture[i],
+    vegetation: world.vegetation[i],
+    soil: world.soil[i],
+    capacity: Math.round(capacity(stat, i, world.moisture[i], world.soil[i])),
+    burning: world.burnFlag[i] === 1,
+    water: (['land', 'ocean', 'lake', 'river'] as const)[stat.water[i]],
+  };
+}

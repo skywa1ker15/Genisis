@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#0a0e13" />
+    <meta name="description" content="GENESIS — a persistent, autonomous artificial world." />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <title>GENESIS</title>
+  </head>
+  <body>
+    <canvas id="view" aria-label="3D view of the world"></canvas>
+
+    <header class="hud" id="hud" hidden>
+      <div class="brand">GENESIS</div>
+      <div class="clock">
+        <div id="world-date" class="world-date">—</div>
+        <div id="world-sub" class="world-sub"></div>
+      </div>
+      <button id="daylight-btn" class="icon-btn" aria-pressed="false" title="Daylight view" aria-label="Toggle daylight view">☀</button>
+    </header>
+
+    <div id="banner" class="banner" hidden></div>
+
+    <aside id="cell" class="cell" hidden aria-live="polite"></aside>
+
+    <section id="sheet" class="sheet" hidden aria-label="Panel">
+      <div class="sheet-head">
+        <h2 id="sheet-title"></h2>
+        <button id="sheet-close" class="icon-btn" aria-label="Close panel">✕</button>
+      </div>
+      <div id="sheet-body" class="sheet-body"></div>
+    </section>
+
+    <nav class="tabs" id="tabs" hidden aria-label="Sections">
+      <button data-tab="world" class="active"><span class="ti">◉</span>World</button>
+      <button data-tab="journal"><span class="ti">✎</span>Journal<span id="journal-badge" class="badge" hidden></span></button>
+      <button data-tab="environment"><span class="ti">☁</span>Environment</button>
+      <button data-tab="settings"><span class="ti">⚙</span>Settings</button>
+    </nav>
+
+    <div id="gate" class="gate">
+      <div class="gate-card" id="gate-card">
+        <div class="gate-brand">GENESIS</div>
+        <div class="spinner" aria-hidden="true"></div>
+        <p class="gate-msg">Waking the world…</p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

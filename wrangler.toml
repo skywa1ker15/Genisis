@@ -1,0 +1,13 @@
+# Cloudflare Pages project: static app from apps/web/dist + API from /functions.
+name = "genesis-world"
+compatibility_date = "2025-09-01"
+pages_build_output_dir = "apps/web/dist"
+
+# The world database. The ID is not a secret; access requires account credentials.
+[[d1_databases]]
+binding = "DB"
+database_name = "genesis"
+database_id = "bbd7681c-c034-4e29-a598-3ae92ae25416"
+migrations_dir = "migrations"
+
+# SESSION_SECRET is stored as an encrypted Pages secret, never in this file.

@@ -1,0 +1,76 @@
+name: Verify and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: cb4ca16c570f7bdd17425530e7f38284
+  D1_DATABASE_ID: bbd7681c-c034-4e29-a598-3ae92ae25416
+
+jobs:
+  verify-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type-check
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+      # Nothing below runs unless every check above passed.
+      - name: Check deployment credentials
+        id: creds
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set, so this build was verified but not deployed."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Apply database migrations
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx wrangler d1 migrations apply genesis --remote
+      - name: Deploy app and API to Cloudflare Pages
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx wrangler pages deploy --project-name genesis-world --branch main --commit-dirty=true
+      - name: Smoke-test the live deployment
+        if: steps.creds.outputs.ready == 'true'
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            body=$(curl -fsS --max-time 20 https://genesis-world.pages.dev/api/status || true)
+            if echo "$body" | grep -q '"claimed"'; then echo "API is live."; break; fi
+            if [ "$attempt" = 6 ]; then echo "::error::The live API did not respond correctly."; exit 1; fi
+            sleep 10
+          done
+          curl -fsS --max-time 20 -o /dev/null https://genesis-world.pages.dev/manifest.webmanifest
+          curl -fsS --max-time 20 -o /dev/null https://genesis-world.pages.dev/sw.js
+      - name: Bring the world up to date
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npm run simulate
