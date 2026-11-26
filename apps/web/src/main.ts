@@ -79,7 +79,7 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => req
 
 // ------------------------------------------------------------------- boot ---
 async function boot(): Promise<void> {
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
   wireChrome();
   const params = new URLSearchParams(location.search);
   if (params.has('daylight')) daylight = true;

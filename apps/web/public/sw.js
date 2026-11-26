@@ -32,8 +32,11 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res.ok) caches.open(CACHE).then((c) => c.put('/', res.clone()));
-          return res.clone();
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put('/', copy));
+          }
+          return res;
         })
         .catch(() => caches.match('/', { ignoreSearch: true }).then((r) => r || Response.error())),
     );
