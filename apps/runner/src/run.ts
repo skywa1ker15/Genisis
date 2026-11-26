@@ -7,10 +7,13 @@
  */
 import { randomInt } from 'node:crypto';
 import {
+  DEATH_NAMES,
+  ReplayRecorder,
   TICKS_PER_REAL_HOUR,
   computeStats,
   createWorld,
   decodeSnapshot,
+  drainCensus,
   drainEvents,
   encodeSnapshot,
   step,
@@ -46,12 +49,29 @@ export interface RunResult {
   events: number;
   simMs: number;
   gzBytes: number;
+  population?: number;
   missedRuns: number;
   recoveredFrom?: number;
   note?: string;
 }
 
 const HOUR = 3_600_000;
+
+/** World statistics plus the births and deaths recorded since the previous commit. */
+function statsWithCensus(world: World): unknown {
+  const census = drainCensus(world);
+  const births: Record<string, number> = {};
+  const deaths: Record<string, Record<string, number>> = {};
+  for (const [sp, n] of census.births) births[sp] = n;
+  for (const [sp, causes] of census.deaths) {
+    const d: Record<string, number> = {};
+    causes.forEach((n, k) => {
+      if (n) d[DEATH_NAMES[k]] = n;
+    });
+    deaths[sp] = d;
+  }
+  return { ...computeStats(world), census: { births, deaths, kills: census.kills } };
+}
 
 export async function runOnce(opts: RunOptions): Promise<RunResult> {
   const now = opts.now ?? Date.now;
@@ -86,7 +106,7 @@ export async function runOnce(opts: RunOptions): Promise<RunResult> {
         now: startedAt,
         snapshot: encodeSnapshot(world),
         events,
-        stats: computeStats(world),
+        stats: statsWithCensus(world),
         genesis: { seed, size: world.size, genesisAt: startedAt },
       });
       if (!res) throw new Error('Genesis commit lost the compare-and-swap');
@@ -142,9 +162,10 @@ export async function runOnce(opts: RunOptions): Promise<RunResult> {
     const budget = opts.wallBudgetMs ?? 6 * 60_000;
     const t0 = performance.now();
     let done = 0;
+    const recorder = new ReplayRecorder();
     while (done < due) {
       const slice = Math.min(120, due - done);
-      step(world, slice);
+      step(world, slice, recorder.capture);
       done += slice;
       if (performance.now() - t0 > budget) {
         log(`Wall-time budget reached after ${done} of ${due} ticks; the rest will be made up next run.`);
@@ -162,7 +183,8 @@ export async function runOnce(opts: RunOptions): Promise<RunResult> {
       now: commitNow,
       snapshot: encodeSnapshot(world),
       events,
-      stats: computeStats(world),
+      stats: statsWithCensus(world),
+      replay: { bytes: recorder.encode(), startTick: world.tick - (recorder.length - 1) * recorder.interval, endTick: world.tick, frames: recorder.length },
     });
     if (!res) {
       await store.cleanupOrphans((await store.getMeta()).version);
@@ -172,7 +194,7 @@ export async function runOnce(opts: RunOptions): Promise<RunResult> {
     const pruned = await store.prune(res.version, commitNow);
     await store.runEnd(opts.runId, now(), 'committed', { newVersion: res.version, ticks: done, simMs, note: recoveredFrom ? `recovered from v${recoveredFrom}` : undefined });
     log(`Committed version ${res.version}: ${done} ticks in ${simMs} ms, ${events.length} event(s), ${res.gzBytes} bytes in ${res.chunks} chunk(s), pruned ${pruned}.`);
-    return { status: 'committed', version: res.version, simTick: world.tick, ticks: done, events: events.length, simMs, gzBytes: res.gzBytes, missedRuns, recoveredFrom };
+    return { status: 'committed', version: res.version, simTick: world.tick, ticks: done, events: events.length, simMs, gzBytes: res.gzBytes, population: world.life.alive, missedRuns, recoveredFrom };
   } catch (e) {
     // Leave the world exactly as it was; the lease is released so the next run can retry.
     const note = (e as Error).message.slice(0, 500);

@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { decodeSnapshot } from '@genesis/engine';
+import { decodeReplay, decodeSnapshot } from '@genesis/engine';
 import { handleApi, type Env } from '../src/handler.ts';
 import { LocalSqlite } from '../../runner/src/sql.ts';
 import { runOnce } from '../../runner/src/run.ts';
@@ -127,9 +127,14 @@ describe('world data', () => {
     await runOnce({ sql: local, runId: 'r1', now: () => T0 + 3_600_000 });
     const cookie = await claim();
 
-    const head = await (await handleApi(req('/api/world/head', { cookie }), env)).json() as { version: number; simTick: number; chunkCount: number; sha256: string };
+    const head = await (await handleApi(req('/api/world/head', { cookie }), env)).json() as { version: number; simTick: number; chunkCount: number; sha256: string; replay: { chunkCount: number; firstChunk: number; frames: number; sha256: string } };
     expect(head.version).toBe(2);
     expect(head.simTick).toBe(600);
+    // The replay of the latest run is offered alongside the checkpoint.
+    expect(head.replay.frames).toBe(48);
+    let r64 = '';
+    for (let i = 0; i < head.replay.chunkCount; i++) r64 += await (await handleApi(req(`/api/world/chunk?v=${head.version}&i=${head.replay.firstChunk + i}&h=${head.replay.sha256.slice(0, 12)}`, { cookie }), env)).text();
+    expect(decodeReplay(new Uint8Array(gunzipSync(Buffer.from(r64, 'base64')))).ticks.length).toBe(48);
     let b64 = '';
     for (let i = 0; i < head.chunkCount; i++) {
       const res = await handleApi(req(`/api/world/chunk?v=${head.version}&i=${i}&h=${head.sha256.slice(0, 12)}`, { cookie }), env);

@@ -10,6 +10,8 @@
 import { Rng } from './core.ts';
 import { generateStaticWorld, type StaticWorld } from './worldgen.ts';
 import { SNAPSHOT_SCHEMA, rebuildDerived, type Fire, type Storm, type World } from './world.ts';
+import { LIFE_FIELDS, Life, type SpeciesInfo } from './organisms.ts';
+import { newCensus, newLifeCache, refreshMaps } from './life.ts';
 
 interface Header {
   schema: number;
@@ -21,6 +23,11 @@ interface Header {
   fires: Fire[];
   drought: World['drought'];
   nextId: number;
+  // Added in schema 2 (absent in older checkpoints).
+  lifeSeeded?: boolean;
+  lifeCount?: number;
+  nextOrgId?: number;
+  species?: SpeciesInfo[];
   sections: { name: string; bytes: number }[];
 }
 
@@ -44,6 +51,15 @@ export function encodeSnapshot(world: World): Uint8Array {
     ['moisture', world.moisture],
     ['burning', new Uint8Array(burn.buffer)],
     ['heightDelta', new Uint8Array(delta.buffer)],
+    ['carrion', world.carrion],
+    ...LIFE_FIELDS.map((f): [string, Uint8Array] => [`life.${f}`, world.life.fieldBytes(f)]),
+    // State that looks derived but is only refreshed periodically, so it must be saved for a
+    // resumed world to behave exactly like one that never stopped.
+    ['life.free', bytesOf(Int32Array.from(world.life.free))],
+    ['cache.food', bytesOf(world.cache.foodMap)],
+    ['cache.low', bytesOf(world.cache.lowFoodMap)],
+    ['cache.prey', bytesOf(world.cache.preyMap)],
+    ...[...world.cache.maleMap].sort((a, b) => a[0] - b[0]).map(([id, m]): [string, Uint8Array] => [`cache.male.${id}`, bytesOf(m)]),
   ];
   const header: Header = {
     schema: SNAPSHOT_SCHEMA,
@@ -55,6 +71,10 @@ export function encodeSnapshot(world: World): Uint8Array {
     fires: world.fires,
     drought: world.drought,
     nextId: world.nextId,
+    lifeSeeded: world.lifeSeeded,
+    lifeCount: world.life.count,
+    nextOrgId: world.nextOrgId,
+    species: world.species,
     sections: sections.map(([name, b]) => ({ name, bytes: b.byteLength })),
   };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -69,6 +89,10 @@ export function encodeSnapshot(world: World): Uint8Array {
     off += b.byteLength;
   }
   return out;
+}
+
+function bytesOf(a: Int32Array | Float32Array | Uint16Array): Uint8Array {
+  return new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
 }
 
 export function peekSnapshot(bytes: Uint8Array): { schema: number; seed: number; size: number; tick: number } {
@@ -124,12 +148,39 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     nextId: header.nextId,
     heightDelta: new Map(),
     events: [],
+    // A checkpoint from before creatures existed simply has no life yet.
+    life: header.lifeCount ? Life.fromSections(header.lifeCount, (name) => sec.get(name)) : new Life(),
+    species: header.species ?? [],
+    carrion: sec.get('carrion') ?? new Uint8Array(n),
+    nextOrgId: header.nextOrgId ?? 1,
+    lifeSeeded: header.lifeSeeded ?? false,
+    census: newCensus(),
+    cache: newLifeCache(header.size),
   };
+  if (world.carrion.byteLength !== n) throw new Error('Snapshot section "carrion" is the wrong size');
   for (let i = 0; i < burn.length; i += 2) {
     world.burnCells.push(burn[i]);
     world.burnFire.push(burn[i + 1]);
   }
   for (let i = 0; i < delta.length; i += 2) world.heightDelta.set(delta[i], delta[i + 1]);
   rebuildDerived(world);
+  const aligned = (name: string): ArrayBuffer | null => {
+    const b = sec.get(name);
+    return b ? b.slice().buffer : null;
+  };
+  const free = aligned('life.free');
+  if (free) world.life.free = Array.from(new Int32Array(free));
+  const food = aligned('cache.food');
+  const low = aligned('cache.low');
+  const prey = aligned('cache.prey');
+  if (food && low && prey && food.byteLength === world.cache.foodMap.byteLength) {
+    world.cache.foodMap.set(new Float32Array(food));
+    world.cache.lowFoodMap.set(new Float32Array(low));
+    world.cache.preyMap.set(new Float32Array(prey));
+    for (const [name] of sec) {
+      if (!name.startsWith('cache.male.')) continue;
+      world.cache.maleMap.set(Number(name.slice(11)), new Uint16Array(aligned(name)!));
+    }
+  } else refreshMaps(world, true);
   return world;
 }

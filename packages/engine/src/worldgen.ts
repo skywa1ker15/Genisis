@@ -35,6 +35,8 @@ export interface StaticWorld {
   waterProx: Uint8Array;
   /** Indices of all non-ocean, non-lake cells (rivers included). */
   land: Uint32Array;
+  /** Walking distance in cells to the nearest fresh water (0 on rivers, 255 = none within reach). */
+  waterDist: Uint8Array;
 }
 
 class MinHeap {
@@ -291,7 +293,47 @@ export function generateStaticWorld(seed: number, size: number): StaticWorld {
   const land = new Uint32Array(landCount);
   for (let i = 0, k = 0; i < n; i++) if (water[i] === Water.Land || water[i] === Water.River) land[k++] = i;
 
-  return { seed, size, height, waterLevel, water, river, slope, rainBase, baseTemp, waterProx, land };
+  // --- Walking distance to fresh water (thirsty animals follow it downhill) --
+  const waterDist = new Uint8Array(n).fill(255);
+  let wf: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (water[i] === Water.River) {
+      waterDist[i] = 0;
+      wf.push(i);
+    } else if (water[i] === Water.Land) {
+      const x = i % size;
+      const y = (i - x) / size;
+      for (let k = 0; k < 4; k++) {
+        const xx = x + DX[k];
+        const yy = y + DY[k];
+        if (xx < 0 || yy < 0 || xx >= size || yy >= size) continue;
+        if (water[yy * size + xx] === Water.Lake) {
+          waterDist[i] = 1;
+          wf.push(i);
+          break;
+        }
+      }
+    }
+  }
+  for (let d = 1; d < 254 && wf.length; d++) {
+    const next: number[] = [];
+    for (const i of wf) {
+      const x = i % size;
+      const y = (i - x) / size;
+      for (let k = 0; k < 4; k++) {
+        const xx = x + DX[k];
+        const yy = y + DY[k];
+        if (xx < 0 || yy < 0 || xx >= size || yy >= size) continue;
+        const j = yy * size + xx;
+        if (water[j] !== Water.Land || waterDist[j] <= waterDist[i] + 1) continue;
+        waterDist[j] = waterDist[i] + 1;
+        next.push(j);
+      }
+    }
+    wf = next;
+  }
+
+  return { seed, size, height, waterLevel, water, river, slope, rainBase, baseTemp, waterProx, land, waterDist };
 }
 
 /** x^1.375 on [0,1] using only sqrt and multiplication (bit-identical across JS engines). */

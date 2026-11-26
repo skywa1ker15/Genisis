@@ -4,3 +4,6 @@ export * from './world.ts';
 export * from './environment.ts';
 export * from './describe.ts';
 export * from './snapshot.ts';
+export * from './organisms.ts';
+export * from './life.ts';
+export * from './replay.ts';

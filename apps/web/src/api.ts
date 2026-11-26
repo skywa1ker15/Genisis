@@ -1,5 +1,5 @@
 /** Talks to the GENESIS API. The passphrase itself never leaves this device. */
-import { decodeSnapshot, type StaticWorld, type World } from '@genesis/engine';
+import { decodeReplay, decodeSnapshot, type Replay, type StaticWorld, type World } from '@genesis/engine';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -56,6 +56,7 @@ export interface Head {
   size: number;
   genesisAt: number;
   lastRunAt: number;
+  replay: { startTick: number; endTick: number; frames: number; gzBytes: number; chunkCount: number; sha256: string; firstChunk: number } | null;
 }
 export interface EventRow {
   id: number;
@@ -67,12 +68,23 @@ export interface EventRow {
   detail: Record<string, unknown>;
   x: number | null;
   y: number | null;
+  refKind: string | null;
+  refId: number | null;
 }
 export interface StatRow {
   version: number;
   simTick: number;
   realTime: number;
-  data: { vegCover: number; meanBiomass: number; meanMoisture: number; meanTemp: number; biomes: Record<string, number> };
+  data: {
+    vegCover: number;
+    meanBiomass: number;
+    meanMoisture: number;
+    meanTemp: number;
+    biomes: Record<string, number>;
+    population?: number;
+    species?: { id: number; name: string; population: number }[];
+    census?: { births: Record<string, number>; deaths: Record<string, Record<string, number>>; kills: number };
+  };
 }
 export interface RunRow {
   startedAt: number;
@@ -84,6 +96,22 @@ export interface RunRow {
   simMs: number | null;
   missedRuns: number;
   note: string | null;
+}
+
+/** Fetch a chunked, gzipped, hash-verified blob from the checkpoint store. */
+async function fetchBlob(version: number, first: number, count: number, sha256: string): Promise<Uint8Array> {
+  const parts = await Promise.all(
+    Array.from({ length: count }, async (_, i) => {
+      const res = await fetch(`/api/world/chunk?v=${version}&i=${first + i}&h=${sha256.slice(0, 16)}`, { credentials: 'same-origin' });
+      if (!res.ok) throw new ApiError(res.status, 'Could not download the world');
+      return res.text();
+    }),
+  );
+  const bin = atob(parts.join(''));
+  const gz = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) gz[i] = bin.charCodeAt(i);
+  if (hex(await crypto.subtle.digest('SHA-256', gz)) !== sha256) throw new ApiError(0, 'The downloaded world failed its integrity check');
+  return new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 }
 
 export const api = {
@@ -109,18 +137,12 @@ export const api = {
 
   /** Download, verify, decompress and decode the live checkpoint. */
   async loadWorld(head: Head, stat?: StaticWorld): Promise<World> {
-    const parts = await Promise.all(
-      Array.from({ length: head.chunkCount }, async (_, i) => {
-        const res = await fetch(`/api/world/chunk?v=${head.version}&i=${i}&h=${head.sha256.slice(0, 16)}`, { credentials: 'same-origin' });
-        if (!res.ok) throw new ApiError(res.status, 'Could not download the world');
-        return res.text();
-      }),
-    );
-    const bin = atob(parts.join(''));
-    const gz = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) gz[i] = bin.charCodeAt(i);
-    if (hex(await crypto.subtle.digest('SHA-256', gz)) !== head.sha256) throw new ApiError(0, 'The downloaded world failed its integrity check');
-    const raw = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-    return decodeSnapshot(new Uint8Array(raw), stat);
+    return decodeSnapshot(await fetchBlob(head.version, 0, head.chunkCount, head.sha256), stat);
+  },
+
+  /** Download the recording of the latest run, if there is one. */
+  async loadReplay(head: Head): Promise<Replay | null> {
+    if (!head.replay || head.replay.frames === 0) return null;
+    return decodeReplay(await fetchBlob(head.version, head.replay.firstChunk, head.replay.chunkCount, head.replay.sha256));
   },
 };

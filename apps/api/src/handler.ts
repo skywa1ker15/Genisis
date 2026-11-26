@@ -232,7 +232,13 @@ async function route(request: Request, env: Env): Promise<Response> {
       .bind(meta.version)
       .first<{ sim_tick: number; created_at: number; raw_bytes: number; gz_bytes: number; chunk_count: number; sha256: string }>();
     if (!snap) return error(503, 'The current checkpoint is not available yet');
+    const replay = await env.DB.prepare('SELECT start_tick, end_tick, frames, gz_bytes, chunk_count, sha256 FROM replays WHERE version = ?')
+      .bind(meta.version)
+      .first<{ start_tick: number; end_tick: number; frames: number; gz_bytes: number; chunk_count: number; sha256: string }>();
     return json({
+      replay: replay
+        ? { startTick: replay.start_tick, endTick: replay.end_tick, frames: replay.frames, gzBytes: replay.gz_bytes, chunkCount: replay.chunk_count, sha256: replay.sha256, firstChunk: 1000 }
+        : null,
       version: meta.version,
       simTick: snap.sim_tick,
       createdAt: snap.created_at,
@@ -294,7 +300,10 @@ async function route(request: Request, env: Env): Promise<Response> {
     const { results } = await env.DB.prepare('SELECT version, sim_tick AS simTick, real_time AS realTime, data FROM stats WHERE version <= ? ORDER BY version DESC LIMIT ?')
       .bind(meta?.version ?? 0, limit)
       .all<Record<string, unknown>>();
-    return json({ stats: results.map((r) => ({ ...r, data: JSON.parse(String(r.data)) })) });
+    // Rows are spliced into the response as stored text: nothing is parsed, which keeps this
+    // within the free plan's CPU budget even when each row carries a full census.
+    const body = `{"stats":[${results.map((r) => `{"version":${Number(r.version)},"simTick":${Number(r.simTick)},"realTime":${Number(r.realTime)},"data":${String(r.data)}}`).join(',')}]}`;
+    return new Response(body, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' } });
   }
 
   if (path === '/api/runs') {

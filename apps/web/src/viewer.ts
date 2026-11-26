@@ -5,7 +5,8 @@
  */
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { SEA_LEVEL, Water, biomeAt, hash2, seasonalOffset, worldDate, type World } from '@genesis/engine';
+import { SEA_LEVEL, Water, biomeAt, hash2, seasonalOffset, worldDate, type Replay, type World } from '@genesis/engine';
+import { CreatureLayer, type Playback } from './creatures.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
@@ -68,7 +69,17 @@ export class Viewer {
   private hscale = 1;
   private focusAnim?: { from: THREE.Vector3; to: THREE.Vector3; t: number };
   private clock = new THREE.Clock();
+  private creatures?: CreatureLayer;
+  private replay: Replay | null = null;
+  private selected = -1;
+  private following = false;
+  private lastLitTick = -1;
+  private lastReported = -1;
   onPick?: (p: PickResult) => void;
+  /** A creature was tapped. `live` is false if it died before the end of the recording. */
+  onPickOrganism?: (slot: number, live: boolean) => void;
+  /** Called a few times a second while the recording plays. */
+  onPlayback?: (p: Playback) => void;
 
   constructor(private canvas: HTMLCanvasElement, quality: Quality) {
     this.quality = quality;
@@ -115,11 +126,16 @@ export class Viewer {
     this.quality = q;
     this.builtFor = '';
     this.resize();
-    if (this.world) this.setWorld(this.world);
+    if (this.world) {
+      const replay = this.replay;
+      this.setWorld(this.world);
+      this.setReplay(replay);
+    }
   }
 
   setDaylight(on: boolean): void {
     this.daylight = on;
+    this.lastLitTick = -1;
     if (this.world) this.applyTimeOfDay(this.world);
     this.dirty = true;
   }
@@ -148,6 +164,10 @@ export class Viewer {
     this.buildFires(world);
     this.buildStorms(world);
     this.applyTimeOfDay(world);
+    this.replay = null;
+    this.selected = -1;
+    this.following = false;
+    this.buildCreatures();
     if (first) {
       this.controls.target.set(0, 0, 0);
       // Pull back on tall, narrow screens so the whole landmass is in view.
@@ -159,6 +179,53 @@ export class Viewer {
     }
     this.animating = world.storms.length > 0 || world.burnCells.length > 0;
     this.dirty = true;
+  }
+
+  /** Attach the recording of the latest run; creatures then replay what they actually did. */
+  setReplay(replay: Replay | null): void {
+    this.replay = replay;
+    this.buildCreatures();
+  }
+
+  private buildCreatures(): void {
+    this.creatures?.dispose();
+    this.creatures = undefined;
+    const world = this.world;
+    if (!world || (world.life.count === 0 && !this.replay)) return;
+    this.creatures = new CreatureLayer(this.scene, world, this.replay, (cell) => this.groundY(world, cell), this.quality);
+    this.lastLitTick = -1;
+    this.dirty = true;
+  }
+
+  get playing(): boolean {
+    return !!this.creatures && !this.creatures.paused;
+  }
+
+  setPaused(paused: boolean): void {
+    if (this.creatures) this.creatures.paused = paused;
+  }
+
+  /** Highlight a creature; optionally keep the camera on it. */
+  selectOrganism(slot: number, follow: boolean): void {
+    this.selected = slot;
+    this.following = follow;
+    if (slot >= 0 && follow && this.world) {
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      const want = this.world.size * 0.09;
+      if (offset.length() > want) offset.setLength(want);
+      this.camera.position.copy(this.controls.target).add(offset);
+    }
+    if (slot < 0) this.marker.visible = false;
+    this.dirty = true;
+  }
+
+  /** A living member of a species (for "show me one"), or -1. */
+  findMember(speciesId: number, nth: number): number {
+    const L = this.world?.life;
+    if (!L) return -1;
+    const members: number[] = [];
+    for (let s = 0; s < L.count; s++) if (L.id[s] !== 0 && L.species[s] === speciesId) members.push(s);
+    return members.length ? members[nth % members.length] : -1;
   }
 
   private buildTerrain(world: World): void {
@@ -412,8 +479,8 @@ export class Viewer {
   }
 
   /** Light the scene for the checkpoint's time of day (or neutral daylight if requested). */
-  private applyTimeOfDay(world: World): void {
-    const d = worldDate(world.tick);
+  private applyTimeOfDay(world: World, tick = world.tick): void {
+    const d = worldDate(tick);
     const phase = this.daylight ? 0.44 : d.dayPhase;
     const ang = (phase - 0.25) * Math.PI * 2;
     const elev = Math.sin(ang);
@@ -461,6 +528,8 @@ export class Viewer {
   }
 
   clearMarker(): void {
+    this.selected = -1;
+    this.following = false;
     this.marker.visible = false;
     this.dirty = true;
   }
@@ -481,6 +550,16 @@ export class Viewer {
       const hit = ray.intersectObject(this.terrain, false)[0];
       if (!hit) return;
       const size = this.world.size;
+      if (this.creatures) {
+        const reach = Math.max(1.6, this.camera.position.distanceTo(hit.point) * 0.02);
+        const slot = this.creatures.nearest(hit.point.x, hit.point.z, reach);
+        if (slot >= 0) {
+          this.selectOrganism(slot, false);
+          this.onPickOrganism?.(slot, this.creatures.isLiveOccupant(slot));
+          return;
+        }
+      }
+      this.selected = -1;
       const x = Math.min(size - 1, Math.max(0, Math.round(hit.point.x + size / 2)));
       const y = Math.min(size - 1, Math.max(0, Math.round(hit.point.z + size / 2)));
       this.focus(x, y, false);
@@ -498,6 +577,45 @@ export class Viewer {
       this.controls.target.lerpVectors(f.from, f.to, e);
       this.camera.position.copy(this.controls.target).add(f.offset);
       if (f.t >= 1) this.focusAnim = undefined;
+      this.dirty = true;
+    }
+    if (this.creatures && this.world && !document.hidden) {
+      this.creatures.update(dt);
+      const pb = this.creatures.playback;
+      if (pb) {
+        // The sun follows the recording's own clock.
+        const lit = Math.floor(pb.tick / 3);
+        if (!this.daylight && lit !== this.lastLitTick) {
+          this.lastLitTick = lit;
+          this.applyTimeOfDay(this.world, pb.tick);
+        }
+        const rep = Math.floor(pb.tick);
+        if (rep !== this.lastReported) {
+          this.lastReported = rep;
+          this.onPlayback?.(pb);
+        }
+      }
+      if (this.selected >= 0) {
+        const c = this.creatures;
+        if (c.shown[this.selected]) {
+          this.marker.visible = true;
+          this.marker.position.set(c.px[this.selected], c.py[this.selected] + 0.4, c.pz[this.selected]);
+          this.marker.scale.setScalar(Math.max(0.8, this.world.size / 420));
+          if (this.following && !this.focusAnim) {
+            const t = this.controls.target;
+            const dx = c.px[this.selected] - t.x;
+            const dy = c.py[this.selected] - t.y;
+            const dz = c.pz[this.selected] - t.z;
+            const k = Math.min(1, dt * 4);
+            t.x += dx * k;
+            t.y += dy * k;
+            t.z += dz * k;
+            this.camera.position.x += dx * k;
+            this.camera.position.y += dy * k;
+            this.camera.position.z += dz * k;
+          }
+        } else this.marker.visible = false;
+      }
       this.dirty = true;
     }
     if (this.animating) {

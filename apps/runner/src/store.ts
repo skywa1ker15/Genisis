@@ -12,7 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import type { WorldEvent, WorldStats } from '@genesis/engine';
+import type { WorldEvent } from '@genesis/engine';
 import { MS_PER_TICK } from '@genesis/engine';
 import type { Param, SqlExecutor, Statement } from './sql.ts';
 
@@ -38,9 +38,14 @@ export interface CommitInput {
   now: number;
   snapshot: Uint8Array;
   events: WorldEvent[];
-  stats: WorldStats;
+  stats: unknown;
   genesis?: { seed: number; size: number; genesisAt: number };
+  /** Recording of the end of this run, for playback. */
+  replay?: { bytes: Uint8Array; startTick: number; endTick: number; frames: number };
 }
+
+/** Replay chunks share the chunk table, offset so they never collide with checkpoint chunks. */
+export const REPLAY_IDX = 1000;
 
 const num = (v: unknown): number => Number(v ?? 0);
 
@@ -84,6 +89,7 @@ export class WorldStore {
       { sql: 'DELETE FROM snapshots WHERE version > ?', params: [currentVersion] },
       { sql: 'DELETE FROM events WHERE version > ?', params: [currentVersion] },
       { sql: 'DELETE FROM stats WHERE version > ?', params: [currentVersion] },
+      { sql: 'DELETE FROM replays WHERE version > ?', params: [currentVersion] },
     ]);
     return res.reduce((a, r) => a + r.changes, 0);
   }
@@ -103,6 +109,22 @@ export class WorldStore {
     if (createHash('sha256').update(gz).digest('hex') !== head.sha256) throw new Error(`Snapshot ${version} failed its integrity check`);
     const raw = gunzipSync(gz);
     if (raw.byteLength !== num(head.raw_bytes)) throw new Error(`Snapshot ${version} has the wrong length`);
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+
+  /** Load the stored replay for a version (gzipped bytes inflated), or null. */
+  async loadReplay(version: number): Promise<Uint8Array | null> {
+    const head = (await this.sql.query('SELECT chunk_count, sha256 FROM replays WHERE version = ?', [version])).rows[0];
+    if (!head) return null;
+    const parts: string[] = [];
+    for (let i = 0; i < num(head.chunk_count); i++) {
+      const row = (await this.sql.query('SELECT data FROM snapshot_chunks WHERE version = ? AND idx = ?', [version, REPLAY_IDX + i])).rows[0];
+      if (!row) return null;
+      parts.push(String(row.data));
+    }
+    const gz = Buffer.from(parts.join(''), 'base64');
+    if (createHash('sha256').update(gz).digest('hex') !== head.sha256) return null;
+    const raw = gunzipSync(gz);
     return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
   }
 
@@ -140,6 +162,20 @@ export class WorldStore {
       await this.sql.query('INSERT OR REPLACE INTO snapshot_chunks (version, idx, data) VALUES (?, ?, ?)', [version, i, chunks[i]]);
     }
 
+    let replayRow: Statement | null = null;
+    if (input.replay && input.replay.frames > 0) {
+      const rgz = gzipSync(input.replay.bytes, { level: 9 });
+      const r64 = rgz.toString('base64');
+      let n = 0;
+      for (let i = 0; i < r64.length; i += CHUNK_CHARS, n++) {
+        await this.sql.query('INSERT OR REPLACE INTO snapshot_chunks (version, idx, data) VALUES (?, ?, ?)', [version, REPLAY_IDX + n, r64.slice(i, i + CHUNK_CHARS)]);
+      }
+      replayRow = {
+        sql: 'INSERT OR REPLACE INTO replays (version, start_tick, end_tick, frames, raw_bytes, gz_bytes, chunk_count, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        params: [version, input.replay.startTick, input.replay.endTick, input.replay.frames, input.replay.bytes.byteLength, rgz.byteLength, n, createHash('sha256').update(rgz).digest('hex')],
+      };
+    }
+
     const day = new Date(input.now).toISOString().slice(0, 10);
     const existing = (await this.sql.query('SELECT COUNT(*) AS c FROM snapshots WHERE day = ? AND keep_daily = 1 AND version <> ?', [day, version])).rows[0];
     const keepDaily = num(existing?.c) === 0 ? 1 : 0;
@@ -152,8 +188,9 @@ export class WorldStore {
       },
       { sql: 'DELETE FROM events WHERE version = ?', params: [version] },
     ];
+    if (replayRow) statements.push(replayRow);
     const realBase = genesisAt ?? (await this.getMeta()).genesisAt ?? input.now;
-    const ROWS = 9; // 10 columns × 9 rows stays under D1's 100-parameter limit
+    const ROWS = 9; // 11 columns × 9 rows stays under D1's 100-parameter limit
     for (let i = 0; i < input.events.length; i += ROWS) {
       const group = input.events.slice(i, i + ROWS);
       const params: Param[] = [];
@@ -168,11 +205,12 @@ export class WorldStore {
           JSON.stringify(e.detail ?? {}),
           e.x ?? null,
           e.y ?? null,
-          null,
+          e.refKind ?? null,
+          e.refId ?? null,
         );
       }
       statements.push({
-        sql: `INSERT INTO events (version, sim_tick, real_time, type, significance, title, detail, x, y, ref_kind) VALUES ${group.map(() => '(?,?,?,?,?,?,?,?,?,?)').join(',')}`,
+        sql: `INSERT INTO events (version, sim_tick, real_time, type, significance, title, detail, x, y, ref_kind, ref_id) VALUES ${group.map(() => '(?,?,?,?,?,?,?,?,?,?,?)').join(',')}`,
         params,
       });
     }
@@ -209,6 +247,9 @@ export class WorldStore {
         params: [cutoffVersion, cutoffTime],
       },
       { sql: 'DELETE FROM snapshots WHERE version <= ? AND (keep_daily = 0 OR created_at < ?)', params: [cutoffVersion, cutoffTime] },
+      // Only the newest replay is worth keeping.
+      { sql: 'DELETE FROM snapshot_chunks WHERE idx >= ? AND version < ?', params: [REPLAY_IDX, currentVersion] },
+      { sql: 'DELETE FROM replays WHERE version < ?', params: [currentVersion] },
       { sql: 'DELETE FROM runs WHERE started_at < ?', params: [now - 45 * 86_400_000] },
       { sql: 'DELETE FROM rate_limits WHERE window_start < ?', params: [now - 86_400_000] },
     ]);

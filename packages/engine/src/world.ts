@@ -6,8 +6,10 @@
 import { ENV_STEP_TICKS, Rng, TICKS_PER_DAY, clamp, valueNoise } from './core.ts';
 import { SEA_LEVEL, Water, generateStaticWorld, type StaticWorld } from './worldgen.ts';
 import { dailyStep, envStep } from './environment.ts';
+import { Life, type SpeciesInfo } from './organisms.ts';
+import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
 
-export const SNAPSHOT_SCHEMA = 1;
+export const SNAPSHOT_SCHEMA = 2;
 
 export interface Storm {
   id: number;
@@ -40,6 +42,9 @@ export interface WorldEvent {
   detail: Record<string, unknown>;
   x?: number;
   y?: number;
+  /** What the event is about, so the journal can link to it. */
+  refKind?: 'species' | 'organism';
+  refId?: number;
 }
 
 export interface World {
@@ -68,6 +73,18 @@ export interface World {
   heightDelta: Map<number, number>;
   /** Events produced since the last drain. Not persisted in snapshots — the runner stores them. */
   events: WorldEvent[];
+
+  // ---- Life (phase 2) ----
+  life: Life;
+  species: SpeciesInfo[];
+  /** Dead flesh per cell (one unit ≈ 4 energy). Feeds scavengers, then the soil. */
+  carrion: Uint8Array;
+  nextOrgId: number;
+  lifeSeeded: boolean;
+  /** Births and deaths since the last drain. Not persisted — the runner stores them. */
+  census: Census;
+  /** Derived lookups. Not persisted. */
+  cache: LifeCache;
 }
 
 /** Maximum plant biomass a cell can sustain right now. */
@@ -111,6 +128,13 @@ export function createWorld(seed: number, size = 512): World {
     nextId: 1,
     heightDelta: new Map(),
     events: [],
+    life: new Life(),
+    species: [],
+    carrion: new Uint8Array(n),
+    nextOrgId: 1,
+    lifeSeeded: false,
+    census: newCensus(),
+    cache: newLifeCache(size),
   };
   // Start near climatic equilibrium so the first days are not a mass die-off.
   for (let y = 0; y < size; y++) {
@@ -143,12 +167,25 @@ export function createWorld(seed: number, size = 512): World {
 }
 
 /** Advance the world by `ticks` ticks. */
-export function step(world: World, ticks: number): void {
+export function step(world: World, ticks: number, afterTick?: (world: World) => void): void {
   for (let t = 0; t < ticks; t++) {
+    // A planet without life (new, or saved before creatures existed) is seeded once.
+    if (!world.lifeSeeded) seedLife(world);
     world.tick++;
     if (world.tick % ENV_STEP_TICKS === 0) envStep(world);
-    if (world.tick % TICKS_PER_DAY === 0) dailyStep(world);
+    lifeStep(world);
+    if (world.tick % TICKS_PER_DAY === 0) {
+      dailyStep(world);
+      lifeDaily(world);
+    }
+    if (afterTick) afterTick(world);
   }
+}
+
+export function drainCensus(world: World): Census {
+  const c = world.census;
+  world.census = newCensus();
+  return c;
 }
 
 export function drainEvents(world: World): WorldEvent[] {

@@ -1,0 +1,316 @@
+/**
+ * Organism storage and trait model.
+ *
+ * Every creature is an individual with its own identity, body state and a
+ * 24-gene genome inherited from its parents. Traits are never looked up from
+ * a species template: everything a creature can do is derived from its own
+ * genes, so two members of a "species" are never quite the same.
+ *
+ * Storage is structure-of-arrays for speed, and maps directly onto snapshot
+ * sections so a checkpoint is the exact in-memory population.
+ */
+
+export const GENES = 24;
+
+/** Gene indices. Values are bytes (0..255); `u` below means value / 255. */
+export const enum Gene {
+  /** Body mass, 0.25 – 3.0. Bigger: stronger, longer-lived, hungrier. */
+  Size = 0,
+  /** Top speed. Costs resting metabolism. */
+  Speed = 1,
+  /** Sensing radius, 3 – 12 cells. Costs resting metabolism. */
+  Sense = 2,
+  /** 0 = pure plant-eater, 1 = pure meat-eater. Generalists digest both poorly. */
+  Diet = 3,
+  /** Litter size 1 – 6. More young means each starts with smaller reserves. */
+  Fertility = 4,
+  /** Parental care: how long and how generously young are nursed and led. */
+  Care = 5,
+  /** Preferred temperature, -5 – 35 °C. */
+  Thermal = 6,
+  /** Willingness to attack relatively large prey. */
+  Aggression = 7,
+  /** Tendency to stay with its own kind. */
+  Social = 8,
+  /** Lifespan. */
+  Lifespan = 9,
+  /** Water economy. Costs resting metabolism. */
+  Thrift = 10,
+  /** How early it flees from danger (and so how much feeding time it loses). */
+  Caution = 11,
+  /** Appearance only: body hue. */
+  Hue = 12,
+  /** Appearance only: lightness and marking. */
+  Pattern = 13,
+  /** Appearance only: slender ↔ stocky. */
+  Build = 14,
+  // 15..23 are reserved for traits unlocked in later phases.
+}
+
+export const GENE_NAMES = [
+  'Size', 'Speed', 'Senses', 'Diet', 'Fertility', 'Parental care', 'Preferred temperature', 'Aggression', 'Sociality', 'Lifespan', 'Water economy', 'Caution', 'Hue', 'Pattern', 'Build',
+] as const;
+
+export const enum Act {
+  Idle = 0,
+  Wander = 1,
+  Graze = 2,
+  SeekFood = 3,
+  Hunt = 4,
+  Scavenge = 5,
+  SeekWater = 6,
+  Drink = 7,
+  Flee = 8,
+  SeekMate = 9,
+  Follow = 10,
+  Rest = 11,
+}
+export const ACT_NAMES = ['Idle', 'Wandering', 'Grazing', 'Searching for food', 'Hunting', 'Scavenging', 'Heading to water', 'Drinking', 'Fleeing', 'Courting', 'Following its mother', 'Resting'] as const;
+
+export const enum Death {
+  Starvation = 0,
+  Thirst = 1,
+  Predation = 2,
+  Age = 3,
+  Exposure = 4,
+  Fire = 5,
+  Disease = 6,
+}
+export const DEATH_NAMES = ['starvation', 'thirst', 'predation', 'old age', 'exposure', 'fire', 'disease'] as const;
+
+export const TICKS_PER_DAY_LIFE = 144;
+
+/** Persisted per-organism fields: name → [array type, elements per organism]. */
+const FIELDS = {
+  id: [Uint32Array, 1],
+  species: [Uint16Array, 1],
+  x: [Float32Array, 1],
+  y: [Float32Array, 1],
+  tx: [Float32Array, 1],
+  ty: [Float32Array, 1],
+  energy: [Float32Array, 1],
+  water: [Float32Array, 1],
+  health: [Float32Array, 1],
+  age: [Uint32Array, 1],
+  sex: [Uint8Array, 1],
+  act: [Uint8Array, 1],
+  target: [Int32Array, 1],
+  targetId: [Uint32Array, 1],
+  motherSlot: [Int32Array, 1],
+  motherId: [Uint32Array, 1],
+  fatherId: [Uint32Array, 1],
+  sireId: [Uint32Array, 1],
+  gen: [Uint16Array, 1],
+  gest: [Uint16Array, 1],
+  cool: [Uint16Array, 1],
+  rest: [Uint16Array, 1],
+  prefer: [Uint16Array, 1],
+  timer: [Uint16Array, 1],
+  parasites: [Uint8Array, 1],
+  seeds: [Uint8Array, 1],
+  genome: [Uint8Array, GENES],
+  mate: [Uint8Array, GENES],
+} as const;
+type FieldName = keyof typeof FIELDS;
+export const LIFE_FIELDS = Object.keys(FIELDS) as FieldName[];
+
+type AnyArray = Uint8Array | Uint16Array | Uint32Array | Int32Array | Float32Array;
+
+export class Life {
+  cap: number;
+  /** One past the highest slot ever used; slots below it may be empty (id 0). */
+  count = 0;
+  alive = 0;
+  free: number[] = [];
+
+  id!: Uint32Array;
+  species!: Uint16Array;
+  x!: Float32Array;
+  y!: Float32Array;
+  tx!: Float32Array;
+  ty!: Float32Array;
+  energy!: Float32Array;
+  water!: Float32Array;
+  health!: Float32Array;
+  age!: Uint32Array;
+  sex!: Uint8Array;
+  act!: Uint8Array;
+  target!: Int32Array;
+  targetId!: Uint32Array;
+  motherSlot!: Int32Array;
+  motherId!: Uint32Array;
+  fatherId!: Uint32Array;
+  /** Father of the litter a female is carrying. */
+  sireId!: Uint32Array;
+  gen!: Uint16Array;
+  gest!: Uint16Array;
+  /** Ticks until it can breed again. */
+  cool!: Uint16Array;
+  /** Ticks until it will hunt again (recovering from a chase, or digesting a kill). */
+  rest!: Uint16Array;
+  /** Search image: the kind of prey it last caught, which it now looks for first (0 = none yet). */
+  prefer!: Uint16Array;
+  timer!: Uint16Array;
+  parasites!: Uint8Array;
+  seeds!: Uint8Array;
+  genome!: Uint8Array;
+  mate!: Uint8Array;
+
+  // Derived from the genome; never stored.
+  mass!: Float32Array;
+  speed!: Float32Array;
+  sense!: Float32Array;
+  plantEff!: Float32Array;
+  meatEff!: Float32Array;
+  emax!: Float32Array;
+  basal!: Float32Array;
+  lifespan!: Uint32Array;
+  maturity!: Uint32Array;
+  next!: Int32Array; // spatial-hash chain
+
+  constructor(cap = 4096) {
+    this.cap = cap;
+    this.allocate(cap);
+  }
+
+  private allocate(cap: number): void {
+    const self = this as unknown as Record<string, AnyArray>;
+    for (const name of LIFE_FIELDS) {
+      const [Ctor, per] = FIELDS[name];
+      const arr = new Ctor(cap * per);
+      if (self[name]) arr.set(self[name].subarray(0, Math.min(self[name].length, arr.length)) as never);
+      self[name] = arr;
+    }
+    for (const name of ['mass', 'speed', 'sense', 'plantEff', 'meatEff', 'emax', 'basal'] as const) {
+      const arr = new Float32Array(cap);
+      if (self[name]) arr.set(self[name] as Float32Array);
+      self[name] = arr;
+    }
+    for (const name of ['lifespan', 'maturity'] as const) {
+      const arr = new Uint32Array(cap);
+      if (self[name]) arr.set(self[name] as Uint32Array);
+      self[name] = arr;
+    }
+    // The hash chain must survive growth: the population can outgrow its arrays in the middle of a tick.
+    const next = new Int32Array(cap);
+    if (this.next) next.set(this.next);
+    this.next = next;
+    this.cap = cap;
+  }
+
+  /** Reserve a slot for a new organism, or -1 if the world is full. */
+  alloc(maxOrganisms: number): number {
+    if (this.alive >= maxOrganisms) return -1;
+    let s: number;
+    if (this.free.length) s = this.free.pop()!;
+    else {
+      if (this.count >= this.cap) this.allocate(this.cap * 2);
+      s = this.count++;
+    }
+    this.alive++;
+    return s;
+  }
+
+  release(s: number): void {
+    this.id[s] = 0;
+    this.alive--;
+    this.free.push(s);
+  }
+
+  /** Recompute everything a genome implies for one organism. */
+  derive(s: number): void {
+    const g = this.genome;
+    const o = s * GENES;
+    const u = (k: number) => g[o + k] / 255;
+    const size = u(Gene.Size);
+    const m = 0.25 + 2.75 * size * size;
+    const diet = u(Gene.Diet);
+    this.mass[s] = m;
+    this.speed[s] = (0.3 + 0.8 * u(Gene.Speed)) * (0.8 + 0.25 * Math.sqrt(m));
+    this.sense[s] = 3 + 9 * u(Gene.Sense);
+    // Bigger guts get more out of coarse plants.
+    this.plantEff[s] = Math.max(0, Math.min(1, 1 - diet)) * Math.min(1, 0.82 + 0.1 * m);
+    this.meatEff[s] = Math.max(0, Math.min(1, 1.25 * diet - 0.1)) * 0.9;
+    this.emax[s] = 100 * m;
+    // Kleiber-style scaling, plus the running costs of speed, senses and water economy.
+    this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift));
+    const days = (40 + 360 * u(Gene.Lifespan)) * (0.6 + 0.5 * m);
+    this.lifespan[s] = Math.round(days * TICKS_PER_DAY_LIFE);
+    this.maturity[s] = Math.round(days * 0.15 * TICKS_PER_DAY_LIFE);
+  }
+
+  /** Rebuild the free list and derived traits after loading a checkpoint. */
+  rebuild(): void {
+    this.free = [];
+    this.alive = 0;
+    for (let s = this.count - 1; s >= 0; s--) {
+      if (this.id[s] === 0) this.free.push(s);
+      else {
+        this.alive++;
+        this.derive(s);
+      }
+    }
+  }
+
+  /** Bytes of one persisted field for the used slots. */
+  fieldBytes(name: FieldName): Uint8Array {
+    const [, per] = FIELDS[name];
+    const arr = (this as unknown as Record<string, AnyArray>)[name].subarray(0, this.count * per);
+    return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+  }
+
+  static fromSections(count: number, get: (name: string) => Uint8Array | undefined): Life {
+    const life = new Life(Math.max(4096, 1 << Math.ceil(Math.log2(Math.max(1, count + 1)))));
+    life.count = count;
+    const self = life as unknown as Record<string, AnyArray>;
+    for (const name of LIFE_FIELDS) {
+      const [Ctor, per] = FIELDS[name];
+      const bytes = get(`life.${name}`);
+      const want = count * per * Ctor.BYTES_PER_ELEMENT;
+      if (!bytes || bytes.byteLength !== want) throw new Error(`Snapshot section "life.${name}" is missing or the wrong size`);
+      const copy = bytes.slice();
+      self[name].set(new Ctor(copy.buffer, 0, count * per) as never);
+    }
+    life.rebuild();
+    return life;
+  }
+}
+
+export interface SpeciesInfo {
+  id: number;
+  name: string;
+  /** Typical genome when the species was first recorded. */
+  founder: number[];
+  originTick: number;
+  parent: number | null;
+  extinctTick: number | null;
+  peak: number;
+  /** Population at the last boom/decline notice, and when it was issued. */
+  markPop: number;
+  markTick: number;
+}
+
+/** A short plain-language description of what a genome makes. */
+export function describeGenome(genome: ArrayLike<number>): string {
+  const size = genome[Gene.Size] / 255;
+  const m = 0.25 + 2.75 * size * size;
+  const diet = genome[Gene.Diet] / 255;
+  const sizeWord = m < 0.45 ? 'tiny' : m < 0.85 ? 'small' : m < 1.5 ? 'medium-sized' : m < 2.3 ? 'large' : 'huge';
+  const dietWord = diet < 0.25 ? 'plant-eater' : diet < 0.42 ? 'plant-leaning omnivore' : diet < 0.6 ? 'omnivore' : diet < 0.78 ? 'meat-leaning omnivore' : 'predator';
+  return `${sizeWord} ${dietWord}`;
+}
+
+const ONSETS = ['v', 't', 'k', 'm', 'n', 'r', 'l', 's', 'd', 'b', 'g', 'h', 'z', 'th', 'sh', 'kr', 'br', 'dr', 'gl', 'st'];
+const VOWELS = ['a', 'e', 'i', 'o', 'u', 'ae', 'ia', 'ou', 'ei'];
+const CODAS = ['', '', '', 'n', 'r', 'l', 's', 'k', 'th', 'x', 'm'];
+
+/** A pronounceable invented name from a random source. */
+export function inventName(next: () => number): string {
+  const syl = 2 + (next() < 0.35 ? 1 : 0);
+  let out = '';
+  for (let i = 0; i < syl; i++) {
+    out += ONSETS[Math.floor(next() * ONSETS.length)] + VOWELS[Math.floor(next() * VOWELS.length)];
+    if (i === syl - 1) out += CODAS[Math.floor(next() * CODAS.length)];
+  }
+  return out[0].toUpperCase() + out.slice(1);
+}

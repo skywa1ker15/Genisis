@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { decodeSnapshot, encodeSnapshot, createWorld, step, TICKS_PER_REAL_HOUR } from '@genesis/engine';
+import { decodeReplay, decodeSnapshot, encodeSnapshot, createWorld, step, TICKS_PER_REAL_HOUR } from '@genesis/engine';
 import { D1Rest, LocalSqlite, type Param, type Result, type SqlExecutor, type Statement } from '../src/sql.ts';
 import { WorldStore } from '../src/store.ts';
 import { runOnce } from '../src/run.ts';
@@ -114,6 +114,33 @@ describe('runner', () => {
     direct.events = [];
     expect(Buffer.from(stored).equals(Buffer.from(encodeSnapshot(direct)))).toBe(true);
     expect(decodeSnapshot(stored).tick).toBe(1200);
+  });
+
+  it('stores a replay of the newest run only, plus a census of the living world', async () => {
+    const sql = db();
+    await runOnce({ sql, runId: 'r0', now: () => T0, seed: 5, size: 96 });
+    await runOnce({ sql, runId: 'r1', now: () => T0 + HOUR });
+    await runOnce({ sql, runId: 'r2', now: () => T0 + 2 * HOUR });
+    const store = new WorldStore(sql);
+    const replays = (await sql.query('SELECT version, frames, start_tick, end_tick FROM replays')).rows;
+    expect(replays.length).toBe(1);
+    expect(Number(replays[0].version)).toBe(3);
+    expect(Number(replays[0].frames)).toBe(48);
+    expect(Number(replays[0].end_tick)).toBe(1200);
+    expect(Number(replays[0].start_tick)).toBe(1200 - 47 * 5);
+    const replay = decodeReplay((await store.loadReplay(3))!);
+    expect(replay.ticks[replay.ticks.length - 1]).toBe(1200);
+    expect((await sql.query('SELECT COUNT(*) AS c FROM snapshot_chunks WHERE idx >= 1000 AND version < 3')).rows[0].c).toBe(0);
+    // The checkpoint itself is unaffected by the replay chunks stored beside it.
+    const world = decodeSnapshot(await store.loadSnapshot(3));
+    expect(world.life.alive).toBeGreaterThan(20);
+    const stats = JSON.parse(String((await sql.query('SELECT data FROM stats WHERE version = 3')).rows[0].data));
+    expect(stats.population).toBe(world.life.alive);
+    expect(stats.species.length).toBe(5);
+    expect(stats.census).toHaveProperty('births');
+    expect(stats.census).toHaveProperty('deaths');
+    const life = (await sql.query("SELECT title, significance FROM events WHERE type = 'life_begins'")).rows;
+    expect(life.length).toBe(1);
   });
 
   it('prunes old checkpoints but keeps one per day', async () => {

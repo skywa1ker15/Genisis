@@ -1,0 +1,184 @@
+/**
+ * Replay: a recording of what really happened during the last stretch of a
+ * simulation run. The viewer never simulates the world; it plays this back.
+ *
+ * Every `interval` ticks the recorder notes each creature's position and what
+ * it was doing. Only the most recent `maxFrames` frames are kept.
+ */
+import type { World } from './world.ts';
+import { GENES, Gene } from './organisms.ts';
+
+export const REPLAY_FRAMES = 48;
+export const REPLAY_INTERVAL = 5;
+/** Positions are stored in 1/64ths of a cell. */
+export const REPLAY_SCALE = 64;
+/** Action byte for an empty slot. */
+export const REPLAY_EMPTY = 255;
+/** Set on the action byte when the slot holds a different creature than in the previous frame. */
+export const REPLAY_NEW = 0x80;
+
+interface Frame {
+  tick: number;
+  n: number;
+  x: Uint16Array;
+  y: Uint16Array;
+  act: Uint8Array;
+  /** Appearance of every creature that first occupies its slot in this frame. */
+  looks: number[];
+}
+
+/** Bytes per appearance record: slot (u32), species (u16), then size, hue, pattern, build, diet genes and growth. */
+const LOOK_BYTES = 12;
+
+/** What a creature looked like when it entered the recording. */
+export interface ReplayLook {
+  frame: number;
+  slot: number;
+  species: number;
+  size: number;
+  hue: number;
+  pattern: number;
+  build: number;
+  diet: number;
+  /** 0..255: how grown it was (255 = adult). */
+  grown: number;
+}
+
+export interface Replay {
+  interval: number;
+  ticks: number[];
+  slots: number;
+  x: Uint16Array[];
+  y: Uint16Array[];
+  act: Uint8Array[];
+  looks: ReplayLook[];
+}
+
+export class ReplayRecorder {
+  private frames: Frame[] = [];
+  private lastIds = new Uint32Array(0);
+
+  constructor(readonly maxFrames = REPLAY_FRAMES, readonly interval = REPLAY_INTERVAL) {}
+
+  /** Call after every tick. */
+  capture = (world: World): void => {
+    if (world.tick % this.interval !== 0) return;
+    const L = world.life;
+    const n = L.count;
+    const x = new Uint16Array(n);
+    const y = new Uint16Array(n);
+    const act = new Uint8Array(n);
+    const ids = new Uint32Array(n);
+    const looks: number[] = [];
+    for (let s = 0; s < n; s++) {
+      const id = L.id[s];
+      ids[s] = id;
+      if (id === 0) {
+        act[s] = REPLAY_EMPTY;
+        continue;
+      }
+      x[s] = Math.round(L.x[s] * REPLAY_SCALE);
+      y[s] = Math.round(L.y[s] * REPLAY_SCALE);
+      const same = s < this.lastIds.length && this.lastIds[s] === id;
+      act[s] = L.act[s] | (same ? 0 : REPLAY_NEW);
+      if (!same) {
+        const o = s * GENES;
+        const grown = Math.min(255, Math.round((L.age[s] / Math.max(1, L.maturity[s])) * 255));
+        looks.push(s, L.species[s], L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], L.genome[o + Gene.Diet], grown);
+      }
+    }
+    this.lastIds = ids;
+    this.frames.push({ tick: world.tick, n, x, y, act, looks });
+    if (this.frames.length > this.maxFrames) {
+      // The oldest frame falls away: fold its appearances into the new first frame so nothing is anonymous.
+      const gone = this.frames.shift()!;
+      const first = this.frames[0];
+      const known = new Set<number>();
+      for (let i = 0; i < first.looks.length; i += 8) known.add(first.looks[i]);
+      for (let i = 0; i < gone.looks.length; i += 8) {
+        const slot = gone.looks[i];
+        if (!known.has(slot) && slot < first.n && first.act[slot] !== REPLAY_EMPTY) first.looks.push(...gone.looks.slice(i, i + 8));
+      }
+    }
+  };
+
+  get length(): number {
+    return this.frames.length;
+  }
+
+  /** Serialise. Bytes are grouped by kind across all frames, which compresses far better than per-frame records. */
+  encode(): Uint8Array {
+    const frames = this.frames;
+    const slots = frames.reduce((m, f) => Math.max(m, f.n), 0);
+    const lookCount = frames.reduce((a, f) => a + f.looks.length / 8, 0);
+    const header = new TextEncoder().encode(JSON.stringify({ v: 2, interval: this.interval, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
+    const plane = frames.length * slots;
+    const out = new Uint8Array(8 + header.length + plane * 5 + lookCount * (LOOK_BYTES + 1));
+    out.set([0x47, 0x4e, 0x52, 0x31], 0); // "GNR1"
+    new DataView(out.buffer).setUint32(4, header.length, true);
+    out.set(header, 8);
+    const base = 8 + header.length;
+    out.fill(REPLAY_EMPTY, base, base + plane);
+    frames.forEach((f, k) => {
+      const o = k * slots;
+      for (let s = 0; s < f.n; s++) {
+        out[base + o + s] = f.act[s];
+        out[base + plane + o + s] = f.x[s] >> 8;
+        out[base + plane * 2 + o + s] = f.y[s] >> 8;
+        out[base + plane * 3 + o + s] = f.x[s] & 255;
+        out[base + plane * 4 + o + s] = f.y[s] & 255;
+      }
+    });
+    const view = new DataView(out.buffer);
+    let p = base + plane * 5;
+    frames.forEach((f, k) => {
+      for (let i = 0; i < f.looks.length; i += 8) {
+        out[p] = k;
+        view.setUint32(p + 1, f.looks[i], true);
+        view.setUint16(p + 5, f.looks[i + 1], true);
+        for (let j = 0; j < 6; j++) out[p + 7 + j] = f.looks[i + 2 + j];
+        p += LOOK_BYTES + 1;
+      }
+    });
+    return out;
+  }
+}
+
+export function decodeReplay(bytes: Uint8Array): Replay {
+  if (bytes[0] !== 0x47 || bytes[1] !== 0x4e || bytes[2] !== 0x52 || bytes[3] !== 0x31) throw new Error('Not a GENESIS replay');
+  const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
+  const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { interval: number; ticks: number[]; slots: number; looks?: number };
+  const base = 8 + len;
+  const frames = h.ticks.length;
+  const plane = frames * h.slots;
+  const lookCount = h.looks ?? 0;
+  if (bytes.byteLength !== base + plane * 5 + lookCount * (LOOK_BYTES + 1)) throw new Error('Replay is truncated');
+  const out: Replay = { interval: h.interval, ticks: h.ticks, slots: h.slots, x: [], y: [], act: [], looks: [] };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0, p = base + plane * 5; i < lookCount; i++, p += LOOK_BYTES + 1) {
+    out.looks.push({
+      frame: bytes[p],
+      slot: view.getUint32(p + 1, true),
+      species: view.getUint16(p + 5, true),
+      size: bytes[p + 7],
+      hue: bytes[p + 8],
+      pattern: bytes[p + 9],
+      build: bytes[p + 10],
+      diet: bytes[p + 11],
+      grown: bytes[p + 12],
+    });
+  }
+  for (let k = 0; k < frames; k++) {
+    const o = k * h.slots;
+    const x = new Uint16Array(h.slots);
+    const y = new Uint16Array(h.slots);
+    for (let s = 0; s < h.slots; s++) {
+      x[s] = (bytes[base + plane + o + s] << 8) | bytes[base + plane * 3 + o + s];
+      y[s] = (bytes[base + plane * 2 + o + s] << 8) | bytes[base + plane * 4 + o + s];
+    }
+    out.x.push(x);
+    out.y.push(y);
+    out.act.push(bytes.slice(base + o, base + o + h.slots));
+  }
+  return out;
+}

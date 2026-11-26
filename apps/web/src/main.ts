@@ -1,17 +1,28 @@
 import './style.css';
 import {
   BIOMES,
+  DAYS_PER_YEAR,
+  Gene,
+  ReplayRecorder,
+  TICKS_PER_DAY,
   TICKS_PER_REAL_HOUR,
   computeStats,
   createWorld,
+  decodeReplay,
   describeCell,
+  describeOrganism,
+  dietWord,
   formatWorldDate,
+  speciesStats,
   step,
   worldDate,
+  type Replay,
+  type SpeciesStats,
   type StaticWorld,
   type World,
 } from '@genesis/engine';
-import { ApiError, api, type EventRow, type Head } from './api.ts';
+import { ApiError, api, type EventRow, type Head, type StatRow } from './api.ts';
+import type { Playback } from './creatures.ts';
 import { Viewer, type Quality } from './viewer.ts';
 
 // ---------------------------------------------------------------- helpers ---
@@ -62,6 +73,11 @@ let world: World | null = null;
 let stat: StaticWorld | undefined;
 let head: Head | null = null;
 let preview = false;
+let replay: Replay | null = null;
+let playback: Playback | null = null;
+let followSlot = -1;
+let lifeFocus: number | null = null;
+let memberCursor = 0;
 let activeTab = 'world';
 let pollTimer = 0;
 
@@ -181,7 +197,19 @@ async function loadLiveWorld(first: boolean): Promise<void> {
   }
   const w = await api.loadWorld(hd, stat);
   head = hd;
+  replay = null;
+  playback = null;
   showWorld(w);
+  // The recording of the latest run arrives separately so the world appears without waiting for it.
+  void api
+    .loadReplay(hd)
+    .then((r) => {
+      if (head !== hd) return;
+      replay = r;
+      viewer?.setReplay(r);
+      renderHud();
+    })
+    .catch(() => {});
   void refreshJournalBadge();
   window.clearInterval(pollTimer);
   pollTimer = window.setInterval(() => void poll(), 5 * 60_000);
@@ -202,10 +230,15 @@ async function startPreview(seed = Math.floor(Math.random() * 2 ** 31), size = i
   loading('Forming a preview planet…');
   await nextFrame();
   const w = createWorld(seed, size);
-  step(w, TICKS_PER_REAL_HOUR * 3 + 330);
+  step(w, TICKS_PER_REAL_HOUR * 2 + 90);
+  const recorder = new ReplayRecorder();
+  step(w, 240, recorder.capture);
   $('banner').textContent = 'Preview world — generated on this device. It is not your persistent world and nothing here is saved.';
   $('banner').hidden = false;
+  replay = decodeReplay(recorder.encode());
   showWorld(w);
+  viewer?.setReplay(replay);
+  renderHud();
 }
 
 function showWorld(w: World): void {
@@ -215,6 +248,11 @@ function showWorld(w: World): void {
     viewer = new Viewer($<HTMLCanvasElement>('view'), quality);
     viewer.setDaylight(daylight);
     viewer.onPick = ({ x, y }) => showCell(x, y);
+    viewer.onPickOrganism = (slot, live) => showOrganism(slot, live);
+    viewer.onPlayback = (p) => {
+      playback = p;
+      renderHud();
+    };
   }
   viewer.setWorld(w);
   $('hud').hidden = false;
@@ -226,8 +264,17 @@ function showWorld(w: World): void {
 
 function renderHud(): void {
   if (!world) return;
-  $('world-date').textContent = formatWorldDate(world.tick);
+  const playing = !!replay && !!playback && !playback.atEnd;
+  const shown = worldDate(playing ? Math.floor(playback!.tick) : world.tick);
+  $('world-date').textContent = `Year ${shown.year}, Day ${shown.day} · ${String(shown.hour).padStart(2, '0')}:${String(shown.minute).padStart(2, '0')}`;
   const bits: string[] = [];
+  if (replay && playback) {
+    const hours = Math.round((playback.endTick - playback.startTick) / 6);
+    bits.push(playing ? `replaying the last ${hours} world-hours` : 'now');
+  }
+  $('play-btn').hidden = !replay;
+  $('play-btn').textContent = viewer?.playing ? '❚❚' : '▶';
+  if (world.life.alive) bits.push(`${world.life.alive.toLocaleString()} creatures`);
   if (preview) bits.push('preview');
   else if (head) bits.push(`advanced ${ago(head.lastRunAt ?? head.createdAt)}`);
   if (world.drought.active) bits.push('drought');
@@ -264,6 +311,192 @@ function showCell(x: number, y: number): void {
   $('cell').hidden = false;
 }
 
+function meter(label: string, value: number, colour: string): HTMLElement {
+  const fill = h('b', {});
+  fill.style.width = `${Math.max(0, Math.min(100, value))}%`;
+  fill.style.background = colour;
+  return h('div', { class: 'meter' }, h('span', {}, label), h('i', {}, fill), h('em', {}, `${Math.round(value)}%`));
+}
+
+/** The individual creature that was tapped. Figures are its state in the live world (the end of the recording). */
+function showOrganism(slot: number, live: boolean): void {
+  if (!world) return;
+  const close = h('button', { class: 'icon-btn', 'aria-label': 'Close' }, '✕');
+  close.addEventListener('click', () => {
+    $('cell').hidden = true;
+    followSlot = -1;
+    viewer?.clearMarker();
+  });
+  const info = live ? describeOrganism(world, slot) : null;
+  if (!info) {
+    $('cell').replaceChildren(
+      h('div', { class: 'cell-top' }, h('div', {}, h('div', { class: 'cell-title' }, 'A creature that did not survive'), h('div', { class: 'cell-sub' }, 'It died before the end of this recording, so the live world holds no record of it.')), close),
+    );
+    $('cell').hidden = false;
+    return;
+  }
+  const follow = h('button', { class: `mini${followSlot === slot ? ' on' : ''}` }, followSlot === slot ? 'Following' : 'Follow');
+  follow.addEventListener('click', () => {
+    followSlot = followSlot === slot ? -1 : slot;
+    viewer?.selectOrganism(slot, followSlot === slot);
+    showOrganism(slot, true);
+  });
+  const species = h('button', { class: 'mini' }, `${info.speciesName} ›`);
+  species.addEventListener('click', () => {
+    lifeFocus = info.speciesId;
+    openTab('life');
+  });
+  const state = [info.activity, info.pregnant ? 'carrying young' : '', info.parasites > 25 ? 'parasitised' : ''].filter(Boolean).join(' · ');
+  const parents = info.motherId ? `born to #${info.motherId}${info.fatherId ? ` and #${info.fatherId}` : ''}` : 'a founder';
+  $('cell').replaceChildren(
+    h(
+      'div',
+      { class: 'cell-top' },
+      h(
+        'div',
+        {},
+        h('div', { class: 'cell-title' }, `${info.speciesName} #${info.id}`),
+        h('div', { class: 'cell-sub' }, `${info.sex}, ${info.adult ? 'adult' : 'young'} · ${info.ageDays} of about ${info.lifespanDays} days · generation ${info.generation}, ${parents}`),
+        h('div', { class: 'cell-sub' }, `Now: ${state.toLowerCase()}`),
+      ),
+      close,
+    ),
+    h('div', { class: 'meters' }, meter('Energy', info.energy, '#e8b45a'), meter('Water', info.water, '#5aa2cc'), meter('Health', info.health, '#6fcf8e')),
+    h('div', { class: 'cell-actions' }, follow, species),
+  );
+  $('cell').hidden = false;
+}
+
+// ------------------------------------------------------------------ life ---
+function speciesColour(sp: SpeciesStats): string {
+  const p = sp.genes[Gene.Pattern] / 255;
+  return `hsl(${Math.round((sp.genes[Gene.Hue] / 255) * 360)} ${Math.round((0.3 + 0.35 * (1 - p)) * 100)}% ${Math.round((0.26 + 0.38 * p) * 100)}%)`;
+}
+
+function sparkline(values: number[], colour: string): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 300 40');
+  svg.setAttribute('class', 'spark');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.style.height = '38px';
+  const hi = Math.max(1, ...values);
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', values.map((v, i) => `${i === 0 ? 'M' : 'L'}${((i / Math.max(1, values.length - 1)) * 300).toFixed(1)},${(37 - (v / hi) * 33).toFixed(1)}`).join(' '));
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', colour);
+  path.setAttribute('stroke-width', '2');
+  path.setAttribute('vector-effect', 'non-scaling-stroke');
+  svg.append(path);
+  return svg;
+}
+
+async function renderLife(body: HTMLElement): Promise<void> {
+  if (!world) return;
+  const w = world;
+  const all = speciesStats(w);
+  if (all.length === 0) {
+    body.replaceChildren(h('p', {}, 'No life yet. Creatures appear with the next cloud run.'));
+    return;
+  }
+  const living = all.filter((s) => s.population > 0).sort((a, b) => b.population - a.population);
+  const gone = all.filter((s) => s.population === 0);
+  const out: Child[] = [
+    h('p', {}, `${w.life.alive.toLocaleString()} creatures of ${living.length} ${living.length === 1 ? 'kind' : 'kinds'}. Every one is an individual; numbers change only through births and deaths.`),
+  ];
+  const cards = new Map<number, HTMLElement>();
+  const trait = (label: string, gene: number, sp: SpeciesStats) => {
+    const fill = h('b', {});
+    fill.style.width = `${Math.round((sp.genes[gene] / 255) * 100)}%`;
+    return h('div', { class: 'trait' }, h('span', {}, label), h('i', {}, fill));
+  };
+  for (const sp of living) {
+    const info = w.species.find((x) => x.id === sp.id)!;
+    const litter = 1 + Math.round((sp.genes[Gene.Fertility] / 255) * 5);
+    const show = h('button', { class: 'mini' }, 'Show me one');
+    show.addEventListener('click', () => {
+      const slot = viewer?.findMember(sp.id, memberCursor++) ?? -1;
+      if (slot < 0) return;
+      followSlot = slot;
+      openTab('world');
+      viewer?.selectOrganism(slot, true);
+      showOrganism(slot, true);
+    });
+    const where = h('button', { class: 'mini' }, 'Where they live');
+    where.addEventListener('click', () => {
+      openTab('world');
+      viewer?.focus(sp.x, sp.y);
+    });
+    const trend = h('div', {});
+    const census = h('div', { class: 'species-note' });
+    const card = h(
+      'div',
+      { class: 'species' },
+      h(
+        'div',
+        { class: 'species-head' },
+        (() => {
+          const sw = h('span', { class: 'swatch' });
+          sw.style.background = speciesColour(sp);
+          return sw;
+        })(),
+        h('div', {}, h('div', { class: 'species-name' }, sp.name), h('div', { class: 'species-kind' }, sp.kind)),
+        h('div', { class: 'species-pop' }, h('b', {}, sp.population.toLocaleString()), h('span', {}, `${sp.juveniles.toLocaleString()} young`)),
+      ),
+      h('div', { class: 'species-note' }, `Eats ${dietWord(sp.genes[Gene.Diet]).toLowerCase()} · litters of up to ${litter} · generation ${sp.maxGeneration} · first recorded ${formatWorldDate(info.originTick).split(' (')[0]}`),
+      h('div', { class: 'traits' }, trait('Size', Gene.Size, sp), trait('Speed', Gene.Speed, sp), trait('Senses', Gene.Sense, sp), trait('Fertility', Gene.Fertility, sp), trait('Parental care', Gene.Care, sp), trait('Sociality', Gene.Social, sp)),
+      trend,
+      census,
+      h('div', { class: 'species-actions' }, show, where),
+    );
+    card.dataset.trend = String(sp.id);
+    cards.set(sp.id, card);
+    out.push(card);
+    (card as HTMLElement & { _trend?: HTMLElement; _census?: HTMLElement })._trend = trend;
+    (card as HTMLElement & { _census?: HTMLElement })._census = census;
+  }
+  if (gone.length) {
+    out.push(h('h3', {}, 'Extinct'));
+    for (const sp of gone) {
+      const info = w.species.find((x) => x.id === sp.id)!;
+      const years = info.extinctTick != null ? ((info.extinctTick - info.originTick) / (TICKS_PER_DAY * DAYS_PER_YEAR)).toFixed(1) : '?';
+      const card = h(
+        'div',
+        { class: 'species extinct' },
+        h('div', { class: 'species-head' }, h('div', {}, h('div', { class: 'species-name' }, sp.name), h('div', { class: 'species-kind' }, sp.kind)), h('div', { class: 'species-pop' }, h('b', {}, '0'), h('span', {}, `peak ${info.peak.toLocaleString()}`))),
+        h('div', { class: 'species-note' }, info.extinctTick != null ? `Died out on ${formatWorldDate(info.extinctTick).split(' (')[0]} after ${years} years.` : 'No living members.'),
+      );
+      cards.set(sp.id, card);
+      out.push(card);
+    }
+  }
+  body.replaceChildren(...(out.filter(Boolean) as Node[]));
+  if (lifeFocus != null) {
+    cards.get(lifeFocus)?.scrollIntoView({ block: 'start' });
+    lifeFocus = null;
+  }
+  if (preview) return;
+  // History from the recorded statistics of past runs.
+  try {
+    const { stats } = await api.stats(96);
+    const rows: StatRow[] = stats.slice().reverse();
+    for (const sp of living) {
+      const card = cards.get(sp.id) as (HTMLElement & { _trend?: HTMLElement; _census?: HTMLElement }) | undefined;
+      if (!card) continue;
+      const series = rows.map((r) => r.data.species?.find((x) => x.id === sp.id)?.population).filter((v): v is number => v != null);
+      if (series.length >= 3) card._trend?.append(sparkline(series, speciesColour(sp)));
+      const latest = stats[0]?.data.census;
+      if (latest && card._census) {
+        const born = latest.births[String(sp.id)] ?? 0;
+        const deaths = Object.entries(latest.deaths[String(sp.id)] ?? {});
+        const died = deaths.reduce((a, [, n]) => a + n, 0);
+        card._census.textContent = `In the latest run: ${born} born, ${died} died${died ? ` (${deaths.sort((a, b) => b[1] - a[1]).map(([c, n]) => `${n} ${c}`).join(', ')})` : ''}.`;
+      }
+    }
+  } catch {
+    /* history is optional */
+  }
+}
+
 // ------------------------------------------------------------------ tabs ---
 function wireChrome(): void {
   $('tabs').addEventListener('click', (e) => {
@@ -272,6 +505,10 @@ function wireChrome(): void {
   });
   $('sheet-close').addEventListener('click', () => openTab('world'));
   $('daylight-btn').addEventListener('click', () => setDaylight(!daylight));
+  $('play-btn').addEventListener('click', () => {
+    viewer?.setPaused(viewer.playing);
+    renderHud();
+  });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void poll();
   });
@@ -297,7 +534,10 @@ function openTab(tab: string): void {
   sheet.hidden = false;
   const body = $('sheet-body');
   body.replaceChildren(h('div', { class: 'empty' }, 'Loading…'));
-  if (tab === 'journal') {
+  if (tab === 'life') {
+    $('sheet-title').textContent = 'Life';
+    void renderLife(body);
+  } else if (tab === 'journal') {
     $('sheet-title').textContent = "Observer's Journal";
     void renderJournal(body);
   } else if (tab === 'environment') {
@@ -328,14 +568,21 @@ async function refreshJournalBadge(): Promise<void> {
 
 function eventRow(e: EventRow): HTMLElement {
   const located = e.x != null && e.y != null;
+  const aboutSpecies = e.refKind === 'species' && e.refId != null;
   const row = h(
-    located ? 'button' : 'div',
+    located || aboutSpecies ? 'button' : 'div',
     { class: 'event' },
     h('span', { class: `sig s${e.significance}` }),
     h('div', {}, h('div', { class: 'event-title' }, e.title), h('div', { class: 'event-meta' }, `${formatWorldDate(e.simTick)} · ${fmtReal(e.realTime)}`)),
-    located && h('span', { class: 'event-go' }, 'View ›'),
+    (located || aboutSpecies) && h('span', { class: 'event-go' }, aboutSpecies ? 'Species ›' : 'View ›'),
   );
-  if (located) {
+  if (aboutSpecies) {
+    // Open the actual species the event is about.
+    row.addEventListener('click', () => {
+      lifeFocus = e.refId;
+      openTab('life');
+    });
+  } else if (located) {
     row.addEventListener('click', () => {
       openTab('world');
       viewer?.focus(e.x!, e.y!);
@@ -512,7 +759,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       })
       .catch(() => runsBox.append(h('div', { class: 'empty' }, 'Run history is unavailable right now.')));
   }
-  out.push(h('h3', {}, 'About'), h('p', {}, 'GENESIS · phase 1: the living planet. Creatures, evolution and civilisation arrive in later phases.'));
+  out.push(h('h3', {}, 'About'), h('p', {}, 'GENESIS · phase 2: the living ecosystem. Mutation and speciation, learning, construction and civilisation arrive in later phases.'));
   body.replaceChildren(...(out.filter(Boolean) as Node[]));
 }
 

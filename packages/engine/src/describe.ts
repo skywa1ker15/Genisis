@@ -3,6 +3,7 @@ import { worldDate } from './core.ts';
 import { SEA_LEVEL, Water } from './worldgen.ts';
 import { seasonalOffset, temperatureAt } from './environment.ts';
 import { capacity, type World } from './world.ts';
+import { ACT_NAMES, GENES, Gene, describeGenome } from './organisms.ts';
 
 export const BIOMES = [
   'Ocean',
@@ -56,6 +57,64 @@ export interface WorldStats {
   activeStorms: number;
   drought: boolean;
   biomes: Record<string, number>;
+  /** Living creatures, and a census of each kind. */
+  population: number;
+  species: SpeciesStats[];
+}
+
+export interface SpeciesStats {
+  id: number;
+  name: string;
+  kind: string;
+  population: number;
+  juveniles: number;
+  extinct: boolean;
+  /** Mean of each gene across the living population (0..255). */
+  genes: number[];
+  meanEnergy: number;
+  meanAgeDays: number;
+  maxGeneration: number;
+  /** Where most of them are. */
+  x: number;
+  y: number;
+}
+
+/** Census of every kind of creature, living or extinct. */
+export function speciesStats(world: World): SpeciesStats[] {
+  const L = world.life;
+  const acc = new Map<number, { n: number; juv: number; genes: Float64Array; e: number; age: number; gen: number; x: number; y: number }>();
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] === 0) continue;
+    let a = acc.get(L.species[s]);
+    if (!a) acc.set(L.species[s], (a = { n: 0, juv: 0, genes: new Float64Array(GENES), e: 0, age: 0, gen: 0, x: 0, y: 0 }));
+    a.n++;
+    if (L.age[s] < L.maturity[s]) a.juv++;
+    const o = s * GENES;
+    for (let g = 0; g < GENES; g++) a.genes[g] += L.genome[o + g];
+    a.e += L.energy[s] / L.emax[s];
+    a.age += L.age[s];
+    if (L.gen[s] > a.gen) a.gen = L.gen[s];
+    a.x += L.x[s];
+    a.y += L.y[s];
+  }
+  return world.species.map((sp) => {
+    const a = acc.get(sp.id);
+    const genes = a ? Array.from(a.genes, (v) => Math.round(v / a.n)) : sp.founder.slice();
+    return {
+      id: sp.id,
+      name: sp.name,
+      kind: describeGenome(genes),
+      population: a?.n ?? 0,
+      juveniles: a?.juv ?? 0,
+      extinct: sp.extinctTick !== null,
+      genes,
+      meanEnergy: a ? +(a.e / a.n).toFixed(3) : 0,
+      meanAgeDays: a ? Math.round(a.age / a.n / 144) : 0,
+      maxGeneration: a?.gen ?? 0,
+      x: a ? Math.round(a.x / a.n) : 0,
+      y: a ? Math.round(a.y / a.n) : 0,
+    };
+  });
 }
 
 export function computeStats(world: World): WorldStats {
@@ -94,8 +153,78 @@ export function computeStats(world: World): WorldStats {
     activeStorms: world.storms.length,
     drought: world.drought.active,
     biomes,
+    population: world.life.alive,
+    species: speciesStats(world),
   };
 }
+
+export interface OrganismInfo {
+  slot: number;
+  id: number;
+  speciesId: number;
+  speciesName: string;
+  kind: string;
+  sex: 'female' | 'male';
+  ageDays: number;
+  lifespanDays: number;
+  adult: boolean;
+  generation: number;
+  activity: string;
+  energy: number;
+  water: number;
+  health: number;
+  pregnant: boolean;
+  parasites: number;
+  mass: number;
+  speed: number;
+  senseRange: number;
+  x: number;
+  y: number;
+  motherId: number;
+  fatherId: number;
+  genes: number[];
+}
+
+/** Everything known about one living creature, for the inspector. */
+export function describeOrganism(world: World, slot: number): OrganismInfo | null {
+  const L = world.life;
+  if (slot < 0 || slot >= L.count || L.id[slot] === 0) return null;
+  const sp = world.species.find((x) => x.id === L.species[slot]);
+  const genes = Array.from(L.genome.subarray(slot * GENES, slot * GENES + GENES));
+  return {
+    slot,
+    id: L.id[slot],
+    speciesId: L.species[slot],
+    speciesName: sp?.name ?? 'Unknown',
+    kind: describeGenome(genes),
+    sex: L.sex[slot] === 0 ? 'female' : 'male',
+    ageDays: Math.round(L.age[slot] / 144),
+    lifespanDays: Math.round(L.lifespan[slot] / 144),
+    adult: L.age[slot] >= L.maturity[slot],
+    generation: L.gen[slot],
+    activity: ACT_NAMES[L.act[slot]] ?? 'Idle',
+    energy: Math.round((L.energy[slot] / L.emax[slot]) * 100),
+    water: Math.round(L.water[slot]),
+    health: Math.round(L.health[slot]),
+    pregnant: L.gest[slot] > 0,
+    parasites: Math.round((L.parasites[slot] / 255) * 100),
+    mass: +L.mass[slot].toFixed(2),
+    speed: +L.speed[slot].toFixed(2),
+    senseRange: +L.sense[slot].toFixed(1),
+    x: Math.floor(L.x[slot]),
+    y: Math.floor(L.y[slot]),
+    motherId: L.motherId[slot],
+    fatherId: L.fatherId[slot],
+    genes,
+  };
+}
+
+/** Diet as a word, from the Diet gene. */
+export function dietWord(dietGene: number): string {
+  const d = dietGene / 255;
+  return d < 0.25 ? 'Plants' : d < 0.6 ? 'Plants and meat' : d < 0.78 ? 'Mostly meat' : 'Meat';
+}
+export { Gene };
 
 /** A human-readable name for where a cell is, e.g. "north-western highlands". */
 export function regionName(world: World, x: number, y: number): string {
