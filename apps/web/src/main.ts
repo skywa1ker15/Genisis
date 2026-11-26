@@ -157,6 +157,9 @@ function passphraseForm(mode: 'claim' | 'login'): void {
       else await api.login(p1.value);
       await loadLiveWorld(true);
     } catch (e) {
+      // The world has no observer after all (never claimed, or the login was reset):
+      // offer to claim it rather than asking for a passphrase that cannot exist.
+      if (mode === 'login' && e instanceof ApiError && e.status === 404) return showClaim();
       err.textContent = (e as Error).message;
       submit.disabled = false;
       submit.textContent = mode === 'claim' ? 'Become the observer' : 'Enter';
@@ -216,12 +219,18 @@ async function loadLiveWorld(first: boolean): Promise<void> {
 }
 
 async function poll(): Promise<void> {
-  if (document.hidden || preview) return;
+  // Only poll once a world is actually on screen. Before that there is no session,
+  // so every world endpoint answers 401 — which must not be mistaken for a lapsed login.
+  if (document.hidden || preview || !head) return;
   try {
     await loadLiveWorld(false);
     renderHud();
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401) showLogin();
+    // The session really has lapsed: start again, on whichever screen fits the world's state.
+    if (e instanceof ApiError && e.status === 401) {
+      head = null;
+      void connect();
+    }
   }
 }
 
