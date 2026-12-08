@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { TICKS_PER_REAL_HOUR, decodeReplay, decodeSnapshot } from '@genesis/engine';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { FileStore, capEvents, importFromSql, runDaily, thinDays, writeSite, type DayRow, type EventRow } from '../src/github.ts';
+import { CURRENT_ERA, FileStore, capEvents, importFromSql, runDaily, thinDays, writeSite, type DayRow, type EventRow } from '../src/github.ts';
 import { LocalSqlite } from '../src/sql.ts';
 import { runOnce } from '../src/run.ts';
 import { encodePng } from '../src/render.ts';
@@ -94,10 +94,20 @@ describe('GitHub runner', () => {
     const meta = json(state, 'meta.json');
     expect(meta).toMatchObject({ seed: 11, size: SIZE, genesisAt: T0, version: 2, simTick: TICKS_PER_REAL_HOUR });
     expect(json(state, 'events.json')).toHaveLength(before);
-    const r = runDaily({ state, now: T0 + 2 * HOUR });
-    expect(r).toMatchObject({ status: 'committed', version: 3, ticks: TICKS_PER_REAL_HOUR, simTick: 2 * TICKS_PER_REAL_HOUR });
-    const ids = (json(state, 'events.json') as EventRow[]).map((e) => e.id);
+    // The SQL world was the first-era island: the next run archives it and raises the current one, keeping the history.
+    const r = runDaily({ state, now: T0 + 2 * HOUR, size: SIZE });
+    expect(r).toMatchObject({ status: 'genesis', version: 3 });
+    expect(existsSync(join(state, 'archive/era1-world.gns.gz'))).toBe(true);
+    const after = json(state, 'meta.json');
+    expect(after).toMatchObject({ era: CURRENT_ERA, eraStartedAt: T0 + 2 * HOUR, simTick: 0, version: 3 });
+    const events = json(state, 'events.json') as EventRow[];
+    expect(events.length).toBeGreaterThan(before);
+    expect(events.some((e) => e.type === 'new_era')).toBe(true);
+    const ids = events.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
+    // …and from then on it runs on as normal.
+    const r2 = runDaily({ state, now: T0 + 3 * HOUR });
+    expect(r2).toMatchObject({ status: 'committed', version: 4, ticks: TICKS_PER_REAL_HOUR, simTick: TICKS_PER_REAL_HOUR });
   });
 
   it('caps the chronicle, dropping routine events first', () => {

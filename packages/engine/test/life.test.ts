@@ -115,9 +115,12 @@ describe('biology', () => {
     const w = createWorld(13, 96);
     step(w, 1);
     w.stat.waterDist.fill(255); // no fresh water within reach
-    w.moisture.fill(60);
     drainCensus(w);
-    step(w, TICKS_PER_DAY * 12);
+    // Keep the ground dry too (rain would otherwise leave puddles they remember and return to).
+    for (let t = 0; t < TICKS_PER_DAY * 12; t += 12) {
+      w.moisture.fill(60);
+      step(w, 12);
+    }
     const thirst = [...drainCensus(w).deaths.values()].reduce((a, d) => a + d[1], 0);
     expect(thirst).toBeGreaterThan(20);
   });
@@ -160,20 +163,25 @@ describe('reproduction and inheritance', () => {
     const byId = new Map<number, number>();
     for (const s of living(w)) byId.set(L.id[s], s);
     let checked = 0;
+    let mutated = 0;
     for (const s of living(w)) {
       if (L.gen[s] === 0) continue;
       const m = byId.get(L.motherId[s]);
       const f = byId.get(L.fatherId[s]);
       if (m === undefined || f === undefined) continue;
-      expect(L.species[s]).toBe(L.species[m]);
+      // Its mother's kind, or (for a cross between distinct kinds) a hybrid kind descended from it.
+      const kind = w.species.find((sp) => sp.id === L.species[s])!;
+      expect(L.species[s] === L.species[m] || kind.hybridOf?.includes(L.species[m])).toBe(true);
       expect(L.gen[s]).toBe(L.gen[m] + 1);
       for (let g = 0; g < GENES; g++) {
         const v = L.genome[s * GENES + g];
-        expect(v === L.genome[m * GENES + g] || v === L.genome[f * GENES + g]).toBe(true);
+        if (v !== L.genome[m * GENES + g] && v !== L.genome[f * GENES + g]) mutated++;
       }
       checked++;
     }
     expect(checked).toBeGreaterThan(5);
+    // Copying errors are real but rare: almost every gene is one parent's or the other's.
+    expect(mutated / (checked * GENES)).toBeLessThan(0.05);
     expect(living(w).some((s) => L.gen[s] >= 1)).toBe(true);
   });
 });

@@ -10,10 +10,10 @@ A persistent, autonomous artificial world. It lives on GitHub, advances once a d
 |---|---|---|
 | 1 | Infrastructure, living planet (terrain, climate, vegetation, storms, drought, wildfire), cloud runner, login, 3D viewer, PWA shell | Deployed 26 Nov 2026 |
 | 2 | Creatures with genomes, energy, water and health; grazing, hunting, scavenging; mating, gestation, parental care and inheritance; parasites, seed dispersal; replay of each run | Deployed 26 Nov 2026 |
-| 3 | Genetics, mutation, selection, speciation, extinction | Planned |
-| 4 | Memory, learning, social behaviour, construction | Planned |
+| 3 | Era 2 island (768×768, volcano, 20 biomes); mutation, cross-breeding and hybrid kinds, regional speciation and anagenesis, extinction | Deployed 8 Dec 2026 |
+| 4 | Memory and learning (foraging/hunting skill, wariness, remembered water, learning from mothers and herd), social behaviour; construction | Learning deployed 8 Dec 2026; construction planned |
 | 5 | Tools, knowledge, communication, settlements | Planned |
-| 6 | Visual development (creature models, animation, shadows, underground view) | Planned |
+| 6 | Visual development (creature models, animation, shadows, underground view) | Gene-driven models (armour, tail, crest, markings), walk/graze/rest animation, ground shadows, tree species, volcano smoke and lava glow deployed 8 Dec 2026; underground view planned |
 | 7 | Observer system (daily reports, analytics, notifications) | Planned |
 | 8 | Mobile polish and final acceptance | Planned |
 
@@ -40,6 +40,14 @@ npm run build:static
 npm run simulate:github -- --state state --site apps/web/dist/data --publish-only
 npx vite preview apps/web                            # open /timeline.html
 ```
+
+### Eras
+
+A change to the island itself is a new **era**. When the runner finds a world from an older era it archives it (`archive/era1-world.gns.gz` on `world-data`), raises the new island from the same seed and keeps the whole chronicle, statistics and daily pictures, so the timeline runs straight through. Era 2 is a larger island (768×768) with a volcano, reefs, mangroves, savanna, alpine meadow, moorland and badlands.
+
+### Evolution
+
+Every birth copies the parents' genes with occasional errors (the rate is itself a gene). Kinds whose populations drift far from their founders evolve into a new kind; a population that drifts on its own in one part of the island splits off. Females that are not choosy may mate with a different but related kind: distinct parents found a named hybrid kind, close sister kinds merge back. Creatures also learn in life (foraging and hunting skill, wariness after escapes, where water was found) and pass some of it to their young.
 
 On its first run, if the `CLOUDFLARE_API_TOKEN` secret is still set, the workflow carries over the world kept by the older Cloudflare runner (same seed, clock, chronicle and statistics) instead of starting a new one. After that the secret is never used by the island again.
 

@@ -146,3 +146,16 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .cell-actions { display: flex; gap: 8px; margin-top: 10px; }
 .tabs .ti { font-size: 17px; }
 @media (max-width: 380px) { .tabs button { font-size: 10px; } }
+
+/* Evolution details */
+.lineage { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.lineage b { color: var(--text, #e8edf2); font-weight: 600; }
+.lineage.hybrid { color: #e7b86a; }
+.lineage.founder { opacity: 0.75; }
+.skills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip.skill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; }
+.chip.skill b { color: var(--text, #e8edf2); }
+.chip small { opacity: 0.7; }
+.chip-bar { display: inline-block; width: 42px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.chip-bar i { display: block; height: 100%; background: #9fd36a; }
+.event-icon { width: 20px; text-align: center; font-size: 14px; flex: none; opacity: 0.9; }

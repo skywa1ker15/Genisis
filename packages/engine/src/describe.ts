@@ -3,7 +3,7 @@ import { worldDate } from './core.ts';
 import { SEA_LEVEL, Water } from './worldgen.ts';
 import { seasonalOffset, temperatureAt } from './environment.ts';
 import { capacity, type World } from './world.ts';
-import { ACT_NAMES, GENES, Gene, describeGenome } from './organisms.ts';
+import { ACT_NAMES, GENES, Gene, describeGenome, geneticDistance } from './organisms.ts';
 
 export const BIOMES = [
   'Ocean',
@@ -20,6 +20,13 @@ export const BIOMES = [
   'Tundra',
   'Bare rock',
   'Snow and ice',
+  'Savanna',
+  'Mangrove',
+  'Volcanic',
+  'Coral reef',
+  'Alpine meadow',
+  'Badlands',
+  'Moorland',
 ] as const;
 export type BiomeName = (typeof BIOMES)[number];
 
@@ -27,20 +34,35 @@ export type BiomeName = (typeof BIOMES)[number];
 export function biomeAt(world: World, i: number): number {
   const { stat } = world;
   const w = stat.water[i];
-  if (w === Water.Ocean) return 0;
+  const t = stat.baseTemp[i];
+  const h = stat.height[i];
+  if (w === Water.Ocean) return h > SEA_LEVEL - 0.03 && t > 17 ? 17 : 0;
   if (w === Water.Lake) return 1;
   if (w === Water.River) return 2;
-  const t = stat.baseTemp[i];
   const v = world.vegetation[i];
   const m = world.moisture[i];
+  const rain = stat.rainBase[i];
   if (t < -7) return 13;
-  if (stat.height[i] < SEA_LEVEL + 0.006) return 3;
+  if (stat.volcanic[i] > 150 && v < 90) return 16;
+  if (h < SEA_LEVEL + 0.006) return mangroveShore(stat, i) && v >= 45 ? 15 : 3;
   if (v >= 120) return t < 5 ? 8 : t > 19 && m > 140 ? 9 : 7;
-  if (m > 160 && stat.slope[i] < 0.15 && stat.waterProx[i] > 40) return 10;
-  if (v >= 45) return t < 1 ? 11 : 6;
-  if (stat.slope[i] > 0.6 || stat.height[i] > 0.8) return 12;
+  if (m > 160 && stat.slope[i] < 0.15 && stat.waterProx[i] > 40) return t > 21 && stat.waterProx[i] > 60 && h < SEA_LEVEL + 0.02 ? 15 : 10;
+  if (v >= 45) {
+    if (h > 0.66 && t < 9) return 18;
+    if (t < 1) return 11;
+    if (t > 19 && rain < 0.55) return 14;
+    if (t < 10 && m > 120) return 20;
+    return 6;
+  }
+  if (stat.slope[i] > 0.6 || h > 0.8) return 12;
   if (t < 1) return 11;
-  return stat.rainBase[i] < 0.2 ? 4 : 5;
+  if (rain < 0.2) return stat.slope[i] > 0.2 && t > 12 ? 19 : 4;
+  return 5;
+}
+
+/** Warm, wet, sheltered shore where salt-tolerant forest can grow. */
+export function mangroveShore(stat: World['stat'], i: number): boolean {
+  return stat.baseTemp[i] > 20 && stat.rainBase[i] > 0.35;
 }
 
 export interface WorldStats {
@@ -77,17 +99,28 @@ export interface SpeciesStats {
   /** Where most of them are. */
   x: number;
   y: number;
+  /** Lineage: the kind it arose from, and for hybrids the two it was crossed from. */
+  parent: number | null;
+  hybridOf: [number, number] | null;
+  originTick: number;
+  /** Learned skill (0..1 of the maximum), averaged over the living. */
+  forageSkill: number;
+  huntSkill: number;
+  /** How far the living have drifted from the kind's founding genome (mean per gene, 0..255). */
+  drift: number;
 }
 
 /** Census of every kind of creature, living or extinct. */
 export function speciesStats(world: World): SpeciesStats[] {
   const L = world.life;
-  const acc = new Map<number, { n: number; juv: number; genes: Float64Array; e: number; age: number; gen: number; x: number; y: number }>();
+  const acc = new Map<number, { n: number; juv: number; genes: Float64Array; e: number; age: number; gen: number; x: number; y: number; fo: number; hu: number }>();
   for (let s = 0; s < L.count; s++) {
     if (L.id[s] === 0) continue;
     let a = acc.get(L.species[s]);
-    if (!a) acc.set(L.species[s], (a = { n: 0, juv: 0, genes: new Float64Array(GENES), e: 0, age: 0, gen: 0, x: 0, y: 0 }));
+    if (!a) acc.set(L.species[s], (a = { n: 0, juv: 0, genes: new Float64Array(GENES), e: 0, age: 0, gen: 0, x: 0, y: 0, fo: 0, hu: 0 }));
     a.n++;
+    a.fo += L.forage[s];
+    a.hu += L.hunt[s];
     if (L.age[s] < L.maturity[s]) a.juv++;
     const o = s * GENES;
     for (let g = 0; g < GENES; g++) a.genes[g] += L.genome[o + g];
@@ -113,6 +146,12 @@ export function speciesStats(world: World): SpeciesStats[] {
       maxGeneration: a?.gen ?? 0,
       x: a ? Math.round(a.x / a.n) : 0,
       y: a ? Math.round(a.y / a.n) : 0,
+      parent: sp.parent,
+      hybridOf: sp.hybridOf ?? null,
+      originTick: sp.originTick,
+      forageSkill: a ? +(a.fo / a.n / 255).toFixed(3) : 0,
+      huntSkill: a ? +(a.hu / a.n / 255).toFixed(3) : 0,
+      drift: +geneticDistance(genes, 0, sp.founder, 0).toFixed(1),
     };
   });
 }
@@ -183,6 +222,12 @@ export interface OrganismInfo {
   motherId: number;
   fatherId: number;
   genes: number[];
+  /** Learned in life, 0..100. */
+  forageSkill: number;
+  huntSkill: number;
+  wariness: number;
+  remembersWater: boolean;
+  hybrid: boolean;
 }
 
 /** Everything known about one living creature, for the inspector. */
@@ -203,6 +248,11 @@ export function describeOrganism(world: World, slot: number): OrganismInfo | nul
     adult: L.age[slot] >= L.maturity[slot],
     generation: L.gen[slot],
     activity: ACT_NAMES[L.act[slot]] ?? 'Idle',
+    forageSkill: Math.round((L.forage[slot] / 255) * 100),
+    huntSkill: Math.round((L.hunt[slot] / 255) * 100),
+    wariness: Math.round((L.wary[slot] / 255) * 100),
+    remembersWater: L.memX[slot] !== 0,
+    hybrid: !!sp?.hybridOf,
     energy: Math.round((L.energy[slot] / L.emax[slot]) * 100),
     water: Math.round(L.water[slot]),
     health: Math.round(L.health[slot]),
@@ -239,8 +289,15 @@ export function regionName(world: World, x: number, y: number): string {
   if (b === 0) terrain = 'seas';
   else if (h > 0.74) terrain = 'mountains';
   else if (h > 0.58) terrain = 'highlands';
+  else if (b === 16) terrain = 'volcanic slopes';
+  else if (b === 17) terrain = 'reefs';
+  else if (b === 15) terrain = 'mangroves';
   else if (b === 7 || b === 8 || b === 9) terrain = 'forests';
   else if (b === 4) terrain = 'desert';
+  else if (b === 19) terrain = 'badlands';
+  else if (b === 14) terrain = 'savanna';
+  else if (b === 20) terrain = 'moors';
+  else if (b === 18) terrain = 'meadows';
   else if (b === 10) terrain = 'wetlands';
   else if (b === 6 || b === 5) terrain = 'plains';
   else if (b === 3) terrain = 'coast';

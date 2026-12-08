@@ -373,12 +373,46 @@ function showOrganism(slot: number, live: boolean): void {
       close,
     ),
     h('div', { class: 'meters' }, meter('Energy', info.energy, '#e8b45a'), meter('Water', info.water, '#5aa2cc'), meter('Health', info.health, '#6fcf8e')),
+    h(
+      'div',
+      { class: 'meters' },
+      meter('Foraging skill', info.forageSkill, '#9fd36a'),
+      info.genes[Gene.Diet] > 90 && meter('Hunting skill', info.huntSkill, '#e07a5f'),
+      meter('Wariness', info.wariness, '#b59be0'),
+    ),
+    h(
+      'div',
+      { class: 'cell-sub' },
+      [
+        info.hybrid ? 'a hybrid of two kinds' : '',
+        info.remembersWater ? 'remembers where to find water' : '',
+        info.genes[Gene.Armor] > 110 ? 'armoured' : '',
+        info.genes[Gene.Crest] > 150 ? 'tall-crested' : '',
+        info.genes[Gene.Tail] > 170 ? 'long-tailed' : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    ),
     h('div', { class: 'cell-actions' }, follow, species),
   );
   $('cell').hidden = false;
 }
 
 // ------------------------------------------------------------------ life ---
+function skillChip(label: string, v: number): HTMLElement {
+  const bar = h('i', {});
+  bar.style.width = `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
+  return h('span', { class: 'chip skill' }, `${label} `, h('b', {}, `${Math.round(v * 100)}%`), h('span', { class: 'chip-bar' }, bar));
+}
+
+/** Where a kind came from: its ancestor, or the two kinds it was crossed from. */
+function lineage(sp: SpeciesStats, all: SpeciesStats[]): HTMLElement | null {
+  const name = (id: number) => all.find((x) => x.id === id)?.name ?? `kind #${id}`;
+  if (sp.hybridOf) return h('div', { class: 'lineage hybrid' }, '⨯ Hybrid of ', h('b', {}, name(sp.hybridOf[0])), ' and ', h('b', {}, name(sp.hybridOf[1])));
+  if (sp.parent !== null) return h('div', { class: 'lineage' }, '↳ Descended from ', h('b', {}, name(sp.parent)));
+  return h('div', { class: 'lineage founder' }, '◆ One of the founding kinds');
+}
+
 function speciesColour(sp: SpeciesStats): string {
   const p = sp.genes[Gene.Pattern] / 255;
   return `hsl(${Math.round((sp.genes[Gene.Hue] / 255) * 360)} ${Math.round((0.3 + 0.35 * (1 - p)) * 100)}% ${Math.round((0.26 + 0.38 * p) * 100)}%)`;
@@ -454,7 +488,15 @@ async function renderLife(body: HTMLElement): Promise<void> {
         h('div', { class: 'species-pop' }, h('b', {}, sp.population.toLocaleString()), h('span', {}, `${sp.juveniles.toLocaleString()} young`)),
       ),
       h('div', { class: 'species-note' }, `Eats ${dietWord(sp.genes[Gene.Diet]).toLowerCase()} · litters of up to ${litter} · generation ${sp.maxGeneration} · first recorded ${formatWorldDate(info.originTick).split(' (')[0]}`),
-      h('div', { class: 'traits' }, trait('Size', Gene.Size, sp), trait('Speed', Gene.Speed, sp), trait('Senses', Gene.Sense, sp), trait('Fertility', Gene.Fertility, sp), trait('Parental care', Gene.Care, sp), trait('Sociality', Gene.Social, sp)),
+      lineage(sp, all),
+      h('div', { class: 'traits' }, trait('Size', Gene.Size, sp), trait('Speed', Gene.Speed, sp), trait('Senses', Gene.Sense, sp), trait('Fertility', Gene.Fertility, sp), trait('Parental care', Gene.Care, sp), trait('Sociality', Gene.Social, sp), trait('Armour', Gene.Armor, sp), trait('Tail', Gene.Tail, sp), trait('Crest', Gene.Crest, sp), trait('Learning', Gene.Learning, sp), trait('Choosiness', Gene.Choosiness, sp), trait('Mutability', Gene.Mutability, sp)),
+      h(
+        'div',
+        { class: 'skills' },
+        skillChip('Foraging', sp.forageSkill),
+        sp.genes[Gene.Diet] > 90 ? skillChip('Hunting', sp.huntSkill) : null,
+        h('span', { class: 'chip' }, `Drift ${sp.drift.toFixed(1)}`, h('small', {}, ' from founders')),
+      ),
       trend,
       census,
       h('div', { class: 'species-actions' }, show, where),
@@ -577,6 +619,27 @@ async function refreshJournalBadge(): Promise<void> {
   }
 }
 
+/** A small glyph per kind of event, so the chronicle can be scanned at a glance. */
+const EVENT_ICONS: Record<string, string> = {
+  speciation: '🧬',
+  evolution: '🧬',
+  hybrid: '⨯',
+  extinction: '✝',
+  eruption: '🌋',
+  volcano_rumble: '〰',
+  new_era: '✦',
+  wildfire: '🔥',
+  storm: '🌀',
+  drought_start: '☀',
+  drought_end: '🌧',
+  recovery: '🌱',
+  life_begins: '🌱',
+  season: '◐',
+  new_year: '◎',
+  census: '#',
+  genesis: '✦',
+};
+
 function eventRow(e: EventRow): HTMLElement {
   const located = e.x != null && e.y != null;
   const aboutSpecies = e.refKind === 'species' && e.refId != null;
@@ -584,6 +647,7 @@ function eventRow(e: EventRow): HTMLElement {
     located || aboutSpecies ? 'button' : 'div',
     { class: 'event' },
     h('span', { class: `sig s${e.significance}` }),
+    h('span', { class: 'event-icon', 'aria-hidden': 'true' }, EVENT_ICONS[e.type] ?? '•'),
     h('div', {}, h('div', { class: 'event-title' }, e.title), h('div', { class: 'event-meta' }, `${formatWorldDate(e.simTick)} · ${fmtReal(e.realTime)}`)),
     (located || aboutSpecies) && h('span', { class: 'event-go' }, aboutSpecies ? 'Species ›' : 'View ›'),
   );
@@ -777,7 +841,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       })
       .catch(() => runsBox.append(h('div', { class: 'empty' }, 'Run history is unavailable right now.')));
   }
-  out.push(h('h3', {}, 'About'), h('p', {}, 'GENESIS · phase 2: the living ecosystem. Mutation and speciation, learning, construction and civilisation arrive in later phases.'));
+  out.push(h('h3', {}, 'About'), h('p', {}, 'GENESIS · phase 3: an evolving island. Creatures mutate, interbreed, learn from experience and from each other, and split into new kinds; a volcano reshapes the land. Construction and civilisation arrive in later phases.'));
   body.replaceChildren(...(out.filter(Boolean) as Node[]));
 }
 

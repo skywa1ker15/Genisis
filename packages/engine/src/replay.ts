@@ -27,8 +27,12 @@ interface Frame {
   looks: number[];
 }
 
-/** Bytes per appearance record: slot (u32), species (u16), then size, hue, pattern, build, diet genes and growth. */
-const LOOK_BYTES = 12;
+/** Bytes per appearance record: slot (u32), species (u16), then size, hue, pattern, build, diet genes, growth, armour, tail and crest. */
+const LOOK_BYTES = 15;
+/** Version 2 recordings had no armour, tail or crest. */
+const LOOK_BYTES_V2 = 12;
+/** Numbers per appearance in a frame's `looks` list. */
+const LOOK_FIELDS = 11;
 
 /** What a creature looked like when it entered the recording. */
 export interface ReplayLook {
@@ -42,6 +46,9 @@ export interface ReplayLook {
   diet: number;
   /** 0..255: how grown it was (255 = adult). */
   grown: number;
+  armor: number;
+  tail: number;
+  crest: number;
 }
 
 export interface Replay {
@@ -84,7 +91,7 @@ export class ReplayRecorder {
       if (!same) {
         const o = s * GENES;
         const grown = Math.min(255, Math.round((L.age[s] / Math.max(1, L.maturity[s])) * 255));
-        looks.push(s, L.species[s], L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], L.genome[o + Gene.Diet], grown);
+        looks.push(s, L.species[s], L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], L.genome[o + Gene.Diet], grown, L.genome[o + Gene.Armor], L.genome[o + Gene.Tail], L.genome[o + Gene.Crest]);
       }
     }
     this.lastIds = ids;
@@ -94,10 +101,10 @@ export class ReplayRecorder {
       const gone = this.frames.shift()!;
       const first = this.frames[0];
       const known = new Set<number>();
-      for (let i = 0; i < first.looks.length; i += 8) known.add(first.looks[i]);
-      for (let i = 0; i < gone.looks.length; i += 8) {
+      for (let i = 0; i < first.looks.length; i += LOOK_FIELDS) known.add(first.looks[i]);
+      for (let i = 0; i < gone.looks.length; i += LOOK_FIELDS) {
         const slot = gone.looks[i];
-        if (!known.has(slot) && slot < first.n && first.act[slot] !== REPLAY_EMPTY) first.looks.push(...gone.looks.slice(i, i + 8));
+        if (!known.has(slot) && slot < first.n && first.act[slot] !== REPLAY_EMPTY) first.looks.push(...gone.looks.slice(i, i + LOOK_FIELDS));
       }
     }
   };
@@ -110,8 +117,8 @@ export class ReplayRecorder {
   encode(): Uint8Array {
     const frames = this.frames;
     const slots = frames.reduce((m, f) => Math.max(m, f.n), 0);
-    const lookCount = frames.reduce((a, f) => a + f.looks.length / 8, 0);
-    const header = new TextEncoder().encode(JSON.stringify({ v: 2, interval: this.interval, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
+    const lookCount = frames.reduce((a, f) => a + f.looks.length / LOOK_FIELDS, 0);
+    const header = new TextEncoder().encode(JSON.stringify({ v: 3, interval: this.interval, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
     const plane = frames.length * slots;
     const out = new Uint8Array(8 + header.length + plane * 5 + lookCount * (LOOK_BYTES + 1));
     out.set([0x47, 0x4e, 0x52, 0x31], 0); // "GNR1"
@@ -132,11 +139,11 @@ export class ReplayRecorder {
     const view = new DataView(out.buffer);
     let p = base + plane * 5;
     frames.forEach((f, k) => {
-      for (let i = 0; i < f.looks.length; i += 8) {
+      for (let i = 0; i < f.looks.length; i += LOOK_FIELDS) {
         out[p] = k;
         view.setUint32(p + 1, f.looks[i], true);
         view.setUint16(p + 5, f.looks[i + 1], true);
-        for (let j = 0; j < 6; j++) out[p + 7 + j] = f.looks[i + 2 + j];
+        for (let j = 0; j < LOOK_FIELDS - 2; j++) out[p + 7 + j] = f.looks[i + 2 + j];
         p += LOOK_BYTES + 1;
       }
     });
@@ -147,15 +154,17 @@ export class ReplayRecorder {
 export function decodeReplay(bytes: Uint8Array): Replay {
   if (bytes[0] !== 0x47 || bytes[1] !== 0x4e || bytes[2] !== 0x52 || bytes[3] !== 0x31) throw new Error('Not a GENESIS replay');
   const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
-  const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { interval: number; ticks: number[]; slots: number; looks?: number };
+  const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { v?: number; interval: number; ticks: number[]; slots: number; looks?: number };
+  const lookBytes = (h.v ?? 2) >= 3 ? LOOK_BYTES : LOOK_BYTES_V2;
   const base = 8 + len;
   const frames = h.ticks.length;
   const plane = frames * h.slots;
   const lookCount = h.looks ?? 0;
-  if (bytes.byteLength !== base + plane * 5 + lookCount * (LOOK_BYTES + 1)) throw new Error('Replay is truncated');
+  if (bytes.byteLength !== base + plane * 5 + lookCount * (lookBytes + 1)) throw new Error('Replay is truncated');
   const out: Replay = { interval: h.interval, ticks: h.ticks, slots: h.slots, x: [], y: [], act: [], looks: [] };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (let i = 0, p = base + plane * 5; i < lookCount; i++, p += LOOK_BYTES + 1) {
+  for (let i = 0, p = base + plane * 5; i < lookCount; i++, p += lookBytes + 1) {
+    const old = lookBytes === LOOK_BYTES_V2;
     out.looks.push({
       frame: bytes[p],
       slot: view.getUint32(p + 1, true),
@@ -166,6 +175,10 @@ export function decodeReplay(bytes: Uint8Array): Replay {
       build: bytes[p + 10],
       diet: bytes[p + 11],
       grown: bytes[p + 12],
+      // Older recordings carry no body plan: draw a plain, modest-tailed body.
+      armor: old ? 0 : bytes[p + 13],
+      tail: old ? 80 : bytes[p + 14],
+      crest: old ? 0 : bytes[p + 15],
     });
   }
   for (let k = 0; k < frames; k++) {

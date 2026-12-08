@@ -44,12 +44,39 @@ export const enum Gene {
   Pattern = 13,
   /** Appearance only: slender ↔ stocky. */
   Build = 14,
-  // 15..23 are reserved for traits unlocked in later phases.
+  /** How error-prone copying its genes is: the raw material of evolution, at the cost of more harmful changes. */
+  Mutability = 15,
+  /** How fast it learns from experience and from its mother. A bigger brain costs energy. */
+  Learning = 16,
+  /** How genetically alike a partner must be. Low choosiness allows cross-breeding with related kinds. */
+  Choosiness = 17,
+  /** Horns, plates and spines: harder to kill, but heavy and costly to grow. */
+  Armor = 18,
+  /** Appearance only: tail length. */
+  Tail = 19,
+  /** Appearance only: crest, frill or ear size. */
+  Crest = 20,
+  // 21..23 are reserved for traits unlocked in later phases.
 }
 
 export const GENE_NAMES = [
   'Size', 'Speed', 'Senses', 'Diet', 'Fertility', 'Parental care', 'Preferred temperature', 'Aggression', 'Sociality', 'Lifespan', 'Water economy', 'Caution', 'Hue', 'Pattern', 'Build',
+  'Mutability', 'Learning', 'Choosiness', 'Armor', 'Tail', 'Crest',
 ] as const;
+
+/** Genes that shape how a creature lives (appearance excluded): used to measure how far lineages have drifted apart. */
+export const FUNCTIONAL_GENES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18] as const;
+
+/** Mean absolute difference per functional gene between two genomes (0..255). */
+export function geneticDistance(a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number): number {
+  let d = 0;
+  for (let k = 0; k < FUNCTIONAL_GENES.length; k++) {
+    const g = FUNCTIONAL_GENES[k];
+    const x = a[ao + g] - b[bo + g];
+    d += x < 0 ? -x : x;
+  }
+  return d / FUNCTIONAL_GENES.length;
+}
 
 export const enum Act {
   Idle = 0,
@@ -108,6 +135,15 @@ const FIELDS = {
   timer: [Uint16Array, 1],
   parasites: [Uint8Array, 1],
   seeds: [Uint8Array, 1],
+  // Learned in life (schema 3): skill at finding and cropping plants, skill at hunting,
+  // wariness from close escapes, and a remembered drinking place (0 = none).
+  forage: [Uint8Array, 1],
+  hunt: [Uint8Array, 1],
+  wary: [Uint8Array, 1],
+  memX: [Uint16Array, 1],
+  memY: [Uint16Array, 1],
+  /** Species of the father of the litter she carries (cross-breeding). */
+  sireSp: [Uint16Array, 1],
   genome: [Uint8Array, GENES],
   mate: [Uint8Array, GENES],
 } as const;
@@ -153,6 +189,12 @@ export class Life {
   timer!: Uint16Array;
   parasites!: Uint8Array;
   seeds!: Uint8Array;
+  forage!: Uint8Array;
+  hunt!: Uint8Array;
+  wary!: Uint8Array;
+  memX!: Uint16Array;
+  memY!: Uint16Array;
+  sireSp!: Uint16Array;
   genome!: Uint8Array;
   mate!: Uint8Array;
 
@@ -225,15 +267,16 @@ export class Life {
     const size = u(Gene.Size);
     const m = 0.25 + 2.75 * size * size;
     const diet = u(Gene.Diet);
+    const armor = u(Gene.Armor);
     this.mass[s] = m;
-    this.speed[s] = (0.3 + 0.8 * u(Gene.Speed)) * (0.8 + 0.25 * Math.sqrt(m));
+    this.speed[s] = (0.3 + 0.8 * u(Gene.Speed)) * (0.8 + 0.25 * Math.sqrt(m)) * (1 - 0.18 * armor);
     this.sense[s] = 3 + 9 * u(Gene.Sense);
     // Bigger guts get more out of coarse plants.
     this.plantEff[s] = Math.max(0, Math.min(1, 1 - diet)) * Math.min(1, 0.82 + 0.1 * m);
     this.meatEff[s] = Math.max(0, Math.min(1, 1.25 * diet - 0.1)) * 0.9;
     this.emax[s] = 100 * m;
-    // Kleiber-style scaling, plus the running costs of speed, senses and water economy.
-    this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift));
+    // Kleiber-style scaling, plus the running costs of speed, senses, water economy, brains and armour.
+    this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift) + 0.1 * u(Gene.Learning) + 0.14 * armor);
     const days = (40 + 360 * u(Gene.Lifespan)) * (0.6 + 0.5 * m);
     this.lifespan[s] = Math.round(days * TICKS_PER_DAY_LIFE);
     this.maturity[s] = Math.round(days * 0.15 * TICKS_PER_DAY_LIFE);
@@ -288,6 +331,8 @@ export interface SpeciesInfo {
   /** Population at the last boom/decline notice, and when it was issued. */
   markPop: number;
   markTick: number;
+  /** For a hybrid kind: the two species it was crossed from. */
+  hybridOf?: [number, number];
 }
 
 /** A short plain-language description of what a genome makes. */
@@ -297,7 +342,8 @@ export function describeGenome(genome: ArrayLike<number>): string {
   const diet = genome[Gene.Diet] / 255;
   const sizeWord = m < 0.45 ? 'tiny' : m < 0.85 ? 'small' : m < 1.5 ? 'medium-sized' : m < 2.3 ? 'large' : 'huge';
   const dietWord = diet < 0.25 ? 'plant-eater' : diet < 0.42 ? 'plant-leaning omnivore' : diet < 0.6 ? 'omnivore' : diet < 0.78 ? 'meat-leaning omnivore' : 'predator';
-  return `${sizeWord} ${dietWord}`;
+  const armor = (genome[Gene.Armor] ?? 0) / 255;
+  return `${armor > 0.6 ? 'armoured ' : armor > 0.4 ? 'horned ' : ''}${sizeWord} ${dietWord}`;
 }
 
 const ONSETS = ['v', 't', 'k', 'm', 'n', 'r', 'l', 's', 'd', 'b', 'g', 'h', 'z', 'th', 'sh', 'kr', 'br', 'dr', 'gl', 'st'];

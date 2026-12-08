@@ -157,8 +157,8 @@ const staticApi = {
     return { events: out.slice(0, q.limit ?? 50) };
   },
   async stats(limit = 168): Promise<{ stats: StatRow[] }> {
-    const all = await staticJson<StatRow[]>('stats.json');
-    return { stats: all.slice(-limit) };
+    const all = await staticJson<StatRow[]>('stats.json'); // oldest first on disk
+    return { stats: all.slice(-limit).reverse() }; // newest first, like the server API
   },
   runs: () => staticJson<RunRow[]>('runs.json').then((runs) => ({ runs: runs.slice(0, 12) })),
 };

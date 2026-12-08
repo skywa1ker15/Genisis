@@ -4,7 +4,7 @@
  * Changes creatures make to the terrain later are stored as sparse deltas on
  * top of this base.
  */
-import { clamp, fbm, smoothstep, valueNoise } from './core.ts';
+import { clamp, fbm, hash2, smoothstep, valueNoise } from './core.ts';
 
 export const SEA_LEVEL = 0.38;
 
@@ -37,7 +37,16 @@ export interface StaticWorld {
   land: Uint32Array;
   /** Walking distance in cells to the nearest fresh water (0 on rivers, 255 = none within reach). */
   waterDist: Uint8Array;
+  /** The island's volcano: crater centre (cells) and cone radius (cells). */
+  volcano: { x: number; y: number; r: number };
+  /** 0..255 nearness to the volcano: basalt and ash near the crater, rich soil on the lower slopes. */
+  volcanic: Uint8Array;
 }
+
+/** Share of the map that is ocean. Lower = a bigger island. */
+export const OCEAN_SHARE = 0.36;
+/** Cone radius as a share of the map. */
+const VOLCANO_R = 0.085;
 
 class MinHeap {
   private idx: Uint32Array;
@@ -97,11 +106,16 @@ export function generateStaticWorld(seed: number, size: number): StaticWorld {
     for (let x = 0; x < size; x++) {
       const nx = x / size;
       const ny = y / size;
-      const dx = nx * 2 - 1;
-      const dy = ny * 2 - 1;
+      // Warp the coastline so the island has capes, bays and peninsulas rather than a round shore.
+      const wx = (fbm(seed + 3, nx * 3.1, ny * 3.1, 3) - 0.5) * 0.34;
+      const wy = (fbm(seed + 5, nx * 3.1 + 7.3, ny * 3.1 + 1.9, 3) - 0.5) * 0.34;
+      const dx = (nx + wx) * 2 - 1;
+      const dy = (ny + wy) * 2 - 1;
       const edge = Math.max(Math.abs(dx), Math.abs(dy));
       const radial = (dx * dx + dy * dy) / 2;
-      const falloff = 1 - smoothstep(0.62, 1.0, edge * 0.6 + radial * 0.75);
+      // The warp may pull land outward, so the true map border is sunk regardless: the world is always ringed by sea.
+      const border = Math.max(Math.abs(nx * 2 - 1), Math.abs(ny * 2 - 1));
+      const falloff = (1 - smoothstep(0.66, 1.04, edge * 0.6 + radial * 0.75)) * (1 - smoothstep(0.8, 0.96, border));
       const continent = fbm(seed + 11, nx * 2.4, ny * 2.4, 5);
       const beltMask = smoothstep(0.5, 0.78, valueNoise(seed + 23, nx * 1.7, ny * 1.7));
       const r = fbm(seed + 37, nx * 5.5, ny * 5.5, 4);
@@ -114,13 +128,48 @@ export function generateStaticWorld(seed: number, size: number): StaticWorld {
 
   // Normalise so a fixed share of the planet is ocean regardless of seed.
   const sorted = Float32Array.from(raw).sort();
-  const pivot = sorted[Math.floor(n * 0.42)];
+  const pivot = sorted[Math.floor(n * OCEAN_SHARE)];
   const top = sorted[n - 1];
   const height = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const h = raw[i];
     height[i] =
       h <= pivot ? (SEA_LEVEL * h) / pivot : SEA_LEVEL + (1 - SEA_LEVEL) * pow01((h - pivot) / (top - pivot));
+  }
+
+  // --- The volcano: on solid ground in the warm south, where the land is already high ---
+  let vx = 0.5;
+  let vy = 0.62;
+  let bestH = -1;
+  for (let k = 0; k < 40; k++) {
+    const cx = 0.28 + 0.44 * hash2(seed + 211, k, 1);
+    const cy = 0.5 + 0.26 * hash2(seed + 223, k, 2);
+    const h = height[Math.floor(cy * size) * size + Math.floor(cx * size)];
+    // Prefer land, but not the very highest ground (the cone should stand on its own).
+    const score = h > SEA_LEVEL + 0.04 ? 1 - Math.abs(h - 0.55) : -1;
+    if (score > bestH) {
+      bestH = score;
+      vx = cx;
+      vy = cy;
+    }
+  }
+  const volcanic = new Uint8Array(n);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const ddx = x / size - vx;
+      const ddy = y / size - vy;
+      const d = Math.sqrt(ddx * ddx + ddy * ddy) / VOLCANO_R;
+      const i = y * size + x;
+      if (d < 1) {
+        // A cone rising to ~0.86 with a crater in its summit, blended into the land around it.
+        const c = 1 - d;
+        const peak = d < 0.14 ? 0.82 - (0.14 - d) * 0.9 : SEA_LEVEL + 0.06 + 0.42 * c * c * (2 - c) ;
+        const blend = c < 0.35 ? c / 0.35 : 1;
+        const target = peak > height[i] ? peak : height[i];
+        height[i] += (target - height[i]) * blend;
+      }
+      if (d < 1.7) volcanic[i] = Math.round(255 * (1 - d / 1.7));
+    }
   }
 
   // --- Climate statics ------------------------------------------------------
@@ -333,7 +382,22 @@ export function generateStaticWorld(seed: number, size: number): StaticWorld {
     wf = next;
   }
 
-  return { seed, size, height, waterLevel, water, river, slope, rainBase, baseTemp, waterProx, land, waterDist };
+  return {
+    seed,
+    size,
+    height,
+    waterLevel,
+    water,
+    river,
+    slope,
+    rainBase,
+    baseTemp,
+    waterProx,
+    land,
+    waterDist,
+    volcano: { x: Math.round(vx * size), y: Math.round(vy * size), r: Math.round(VOLCANO_R * size) },
+    volcanic,
+  };
 }
 
 /** x^1.375 on [0,1] using only sqrt and multiplication (bit-identical across JS engines). */

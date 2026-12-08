@@ -17,7 +17,7 @@ import { TICKS_PER_DAY, worldDate } from './core.ts';
 import { Water } from './worldgen.ts';
 import { seasonalOffset } from './environment.ts';
 import { regionName } from './describe.ts';
-import { Act, Death, GENES, Gene, Life, describeGenome, inventName, type SpeciesInfo } from './organisms.ts';
+import { Act, Death, FUNCTIONAL_GENES, GENES, Gene, Life, describeGenome, geneticDistance, inventName, type SpeciesInfo } from './organisms.ts';
 import { capacity, type World } from './world.ts';
 
 export const MAX_ORGANISMS = 40_000;
@@ -41,6 +41,10 @@ export interface Census {
   /** species id → deaths by cause (indexed by Death). */
   deaths: Map<number, number[]>;
   kills: number;
+  /** Genes changed by copying errors in newborns. */
+  mutations: number;
+  /** Young born to parents of two different kinds. */
+  hybrids: number;
 }
 
 export interface LifeCache {
@@ -59,7 +63,7 @@ export interface LifeCache {
 }
 
 export function newCensus(): Census {
-  return { births: new Map(), deaths: new Map(), kills: 0 };
+  return { births: new Map(), deaths: new Map(), kills: 0, mutations: 0, hybrids: 0 };
 }
 
 export function newLifeCache(size: number): LifeCache {
@@ -81,15 +85,15 @@ interface Founder {
 const u8 = (v: number) => Math.round(v * 255);
 const FOUNDERS: Founder[] = [
   // Small, fast-breeding herd grazer.
-  { density: 2600, herd: 24, genes: { [Gene.Size]: u8(0.22), [Gene.Speed]: u8(0.6), [Gene.Sense]: u8(0.45), [Gene.Diet]: u8(0.05), [Gene.Fertility]: u8(0.4), [Gene.Care]: u8(0.2), [Gene.Thermal]: u8(0.6), [Gene.Aggression]: u8(0.05), [Gene.Social]: u8(0.7), [Gene.Lifespan]: u8(0.2), [Gene.Thrift]: u8(0.4), [Gene.Caution]: u8(0.7), [Gene.Hue]: u8(0.12), [Gene.Pattern]: u8(0.6), [Gene.Build]: u8(0.4) } },
+  { density: 2600, herd: 24, genes: { [Gene.Size]: u8(0.22), [Gene.Speed]: u8(0.6), [Gene.Sense]: u8(0.45), [Gene.Diet]: u8(0.05), [Gene.Fertility]: u8(0.4), [Gene.Care]: u8(0.2), [Gene.Thermal]: u8(0.6), [Gene.Aggression]: u8(0.05), [Gene.Social]: u8(0.7), [Gene.Lifespan]: u8(0.2), [Gene.Thrift]: u8(0.4), [Gene.Caution]: u8(0.7), [Gene.Hue]: u8(0.12), [Gene.Pattern]: u8(0.6), [Gene.Build]: u8(0.4), [Gene.Mutability]: u8(0.35), [Gene.Learning]: u8(0.3), [Gene.Choosiness]: u8(0.6), [Gene.Armor]: u8(0.05), [Gene.Tail]: u8(0.25), [Gene.Crest]: u8(0.7) } },
   // Cold-country grazer.
-  { density: 700, herd: 16, genes: { [Gene.Size]: u8(0.42), [Gene.Speed]: u8(0.62), [Gene.Sense]: u8(0.5), [Gene.Diet]: u8(0.04), [Gene.Fertility]: u8(0.4), [Gene.Care]: u8(0.5), [Gene.Thermal]: u8(0.3), [Gene.Aggression]: u8(0.1), [Gene.Social]: u8(0.75), [Gene.Lifespan]: u8(0.35), [Gene.Thrift]: u8(0.3), [Gene.Caution]: u8(0.6), [Gene.Hue]: u8(0.58), [Gene.Pattern]: u8(0.8), [Gene.Build]: u8(0.7) } },
+  { density: 700, herd: 16, genes: { [Gene.Size]: u8(0.42), [Gene.Speed]: u8(0.62), [Gene.Sense]: u8(0.5), [Gene.Diet]: u8(0.04), [Gene.Fertility]: u8(0.4), [Gene.Care]: u8(0.5), [Gene.Thermal]: u8(0.3), [Gene.Aggression]: u8(0.1), [Gene.Social]: u8(0.75), [Gene.Lifespan]: u8(0.35), [Gene.Thrift]: u8(0.3), [Gene.Caution]: u8(0.6), [Gene.Hue]: u8(0.58), [Gene.Pattern]: u8(0.8), [Gene.Build]: u8(0.7), [Gene.Mutability]: u8(0.3), [Gene.Learning]: u8(0.35), [Gene.Choosiness]: u8(0.65), [Gene.Armor]: u8(0.35), [Gene.Tail]: u8(0.2), [Gene.Crest]: u8(0.45) } },
   // Large, slow-breeding browser that guards its young.
-  { density: 420, herd: 10, genes: { [Gene.Size]: u8(0.74), [Gene.Speed]: u8(0.45), [Gene.Sense]: u8(0.5), [Gene.Diet]: u8(0.08), [Gene.Fertility]: u8(0.05), [Gene.Care]: u8(0.85), [Gene.Thermal]: u8(0.55), [Gene.Aggression]: u8(0.25), [Gene.Social]: u8(0.8), [Gene.Lifespan]: u8(0.55), [Gene.Thrift]: u8(0.5), [Gene.Caution]: u8(0.4), [Gene.Hue]: u8(0.07), [Gene.Pattern]: u8(0.3), [Gene.Build]: u8(0.85) } },
+  { density: 420, herd: 10, genes: { [Gene.Size]: u8(0.74), [Gene.Speed]: u8(0.45), [Gene.Sense]: u8(0.5), [Gene.Diet]: u8(0.08), [Gene.Fertility]: u8(0.05), [Gene.Care]: u8(0.85), [Gene.Thermal]: u8(0.55), [Gene.Aggression]: u8(0.25), [Gene.Social]: u8(0.8), [Gene.Lifespan]: u8(0.55), [Gene.Thrift]: u8(0.5), [Gene.Caution]: u8(0.4), [Gene.Hue]: u8(0.07), [Gene.Pattern]: u8(0.3), [Gene.Build]: u8(0.85), [Gene.Mutability]: u8(0.25), [Gene.Learning]: u8(0.5), [Gene.Choosiness]: u8(0.75), [Gene.Armor]: u8(0.6), [Gene.Tail]: u8(0.45), [Gene.Crest]: u8(0.2) } },
   // Opportunist: plants, carrion and small prey.
-  { density: 200, herd: 5, genes: { [Gene.Size]: u8(0.34), [Gene.Speed]: u8(0.7), [Gene.Sense]: u8(0.7), [Gene.Diet]: u8(0.45), [Gene.Fertility]: u8(0.5), [Gene.Care]: u8(0.45), [Gene.Thermal]: u8(0.5), [Gene.Aggression]: u8(0.45), [Gene.Social]: u8(0.3), [Gene.Lifespan]: u8(0.35), [Gene.Thrift]: u8(0.5), [Gene.Caution]: u8(0.5), [Gene.Hue]: u8(0.83), [Gene.Pattern]: u8(0.45), [Gene.Build]: u8(0.5) } },
+  { density: 200, herd: 5, genes: { [Gene.Size]: u8(0.34), [Gene.Speed]: u8(0.7), [Gene.Sense]: u8(0.7), [Gene.Diet]: u8(0.45), [Gene.Fertility]: u8(0.5), [Gene.Care]: u8(0.45), [Gene.Thermal]: u8(0.5), [Gene.Aggression]: u8(0.45), [Gene.Social]: u8(0.3), [Gene.Lifespan]: u8(0.35), [Gene.Thrift]: u8(0.5), [Gene.Caution]: u8(0.5), [Gene.Hue]: u8(0.83), [Gene.Pattern]: u8(0.45), [Gene.Build]: u8(0.5), [Gene.Mutability]: u8(0.4), [Gene.Learning]: u8(0.7), [Gene.Choosiness]: u8(0.45), [Gene.Armor]: u8(0.1), [Gene.Tail]: u8(0.8), [Gene.Crest]: u8(0.55) } },
   // Fast solitary hunter.
-  { density: 60, herd: 4, genes: { [Gene.Size]: u8(0.5), [Gene.Speed]: u8(0.8), [Gene.Sense]: u8(0.8), [Gene.Diet]: u8(0.93), [Gene.Fertility]: u8(0.2), [Gene.Care]: u8(0.65), [Gene.Thermal]: u8(0.5), [Gene.Aggression]: u8(0.8), [Gene.Social]: u8(0.2), [Gene.Lifespan]: u8(0.4), [Gene.Thrift]: u8(0.5), [Gene.Caution]: u8(0.15), [Gene.Hue]: u8(0.98), [Gene.Pattern]: u8(0.2), [Gene.Build]: u8(0.2) } },
+  { density: 60, herd: 4, genes: { [Gene.Size]: u8(0.5), [Gene.Speed]: u8(0.8), [Gene.Sense]: u8(0.8), [Gene.Diet]: u8(0.93), [Gene.Fertility]: u8(0.2), [Gene.Care]: u8(0.65), [Gene.Thermal]: u8(0.5), [Gene.Aggression]: u8(0.8), [Gene.Social]: u8(0.2), [Gene.Lifespan]: u8(0.4), [Gene.Thrift]: u8(0.5), [Gene.Caution]: u8(0.15), [Gene.Hue]: u8(0.98), [Gene.Pattern]: u8(0.2), [Gene.Build]: u8(0.2), [Gene.Mutability]: u8(0.3), [Gene.Learning]: u8(0.75), [Gene.Choosiness]: u8(0.7), [Gene.Armor]: u8(0.05), [Gene.Tail]: u8(0.9), [Gene.Crest]: u8(0.3) } },
 ];
 
 /** Populate a lifeless planet with the founding animals. */
@@ -130,7 +134,7 @@ export function seedLife(world: World): void {
         const o = s * GENES;
         for (let g = 0; g < GENES; g++) {
           // Founders are not clones: each varies a little around its kind.
-          const v = base[g] === 0 && g > Gene.Build ? 0 : base[g] + Math.round(rng.range(-9, 9));
+          const v = base[g] === 0 && g > Gene.Crest ? 0 : base[g] + Math.round(rng.range(-9, 9));
           life.genome[o + g] = v < 0 ? 0 : v > 255 ? 255 : v;
         }
         life.derive(s);
@@ -184,6 +188,12 @@ function initOrganism(world: World, s: number, species: number, x: number, y: nu
   L.timer[s] = 0;
   L.parasites[s] = 0;
   L.seeds[s] = 0;
+  L.forage[s] = 0;
+  L.hunt[s] = 0;
+  L.wary[s] = 0;
+  L.memX[s] = 0;
+  L.memY[s] = 0;
+  L.sireSp[s] = 0;
   L.mate.fill(0, s * GENES, s * GENES + GENES);
 }
 
@@ -200,6 +210,22 @@ function census(world: World, species: number): number[] {
   let d = world.census.deaths.get(species);
   if (!d) world.census.deaths.set(species, (d = [0, 0, 0, 0, 0, 0, 0]));
   return d;
+}
+
+/** Everything within `r` cells of (cx, cy) dies in the lava. Returns how many died. */
+export function lavaKill(world: World, cx: number, cy: number, r: number): number {
+  const L = world.life;
+  let n = 0;
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] === 0) continue;
+    const dx = L.x[s] - cx;
+    const dy = L.y[s] - cy;
+    if (dx * dx + dy * dy <= r * r) {
+      kill(world, s, Death.Fire, false);
+      n++;
+    }
+  }
+  return n;
 }
 
 function kill(world: World, s: number, cause: Death, leaveCarcass: boolean): void {
@@ -354,9 +380,18 @@ function giveBirth(world: World, m: number): void {
   L.cool[m] = Math.min(65535, Math.round(L.lifespan[m] * (0.06 + 0.14 * (L.genome[o + Gene.Care] / 255))));
   if (n === 0) return;
   L.energy[m] -= (n * each) / 0.85;
-  const species = L.species[m];
+  const rng = world.rng;
+  const motherSp = L.species[m];
+  const sireSp = L.sireSp[m] || motherSp;
+  const crossed = sireSp !== motherSp;
+  // Young of two clearly different kinds belong to a hybrid kind of their own; a cross between
+  // close sister kinds simply carries genes back into the mother's kind.
+  const distinct = crossed && geneticDistance(L.genome, m * GENES, L.mate, m * GENES) >= HYBRID_DISTINCT;
+  const species = distinct ? hybridSpecies(world, motherSp, sireSp, m) : motherSp;
   let born = 0;
   for (let c = 0; c < n; c++) {
+    // Mismatched genomes often fail to develop: hybrids are born in smaller numbers.
+    if (crossed && rng.next() < 0.4) continue;
     const s = L.alloc(MAX_ORGANISMS);
     if (s < 0) break;
     // `alloc` may have grown the arrays, so index them afresh.
@@ -364,19 +399,247 @@ function giveBirth(world: World, m: number): void {
     const M = L.mate;
     const so = s * GENES;
     const mo = m * GENES;
-    // Each gene comes from one parent or the other.
-    for (let g = 0; g < GENES; g++) G[so + g] = world.rng.next() < 0.5 ? G[mo + g] : M[mo + g];
+    // Each gene comes from one parent or the other…
+    for (let g = 0; g < GENES; g++) G[so + g] = rng.next() < 0.5 ? G[mo + g] : M[mo + g];
+    // …copied with occasional errors. Most are small; now and then one is large.
+    const rate = 0.008 + 0.07 * (G[so + Gene.Mutability] / 255);
+    for (let g = 0; g <= Gene.Crest; g++) {
+      if (rng.next() >= rate) continue;
+      const delta = rng.next() < 0.07 ? (rng.next() - 0.5) * 110 : (rng.next() + rng.next() + rng.next() - 1.5) * 16;
+      const v = Math.round(G[so + g] + delta);
+      G[so + g] = v < 0 ? 0 : v > 255 ? 255 : v;
+      world.census.mutations++;
+    }
     L.derive(s);
-    initOrganism(world, s, species, L.x[m] + world.rng.range(-0.6, 0.6), L.y[m] + world.rng.range(-0.6, 0.6), L.gen[m] + 1, m, L.id[m], L.sireId[m]);
+    initOrganism(world, s, species, L.x[m] + rng.range(-0.6, 0.6), L.y[m] + rng.range(-0.6, 0.6), L.gen[m] + 1, m, L.id[m], L.sireId[m]);
     if (!walkable(world, L.x[s], L.y[s])) {
       L.x[s] = L.x[m];
       L.y[s] = L.y[m];
     }
+    // Young start with a share of what their mother knows, more if they are quick learners.
+    const learn = G[so + Gene.Learning] / 255;
+    L.forage[s] = Math.round(L.forage[m] * 0.45 * learn);
+    L.hunt[s] = Math.round(L.hunt[m] * 0.45 * learn);
+    L.memX[s] = L.memX[m];
+    L.memY[s] = L.memY[m];
     L.energy[s] = Math.min(L.emax[s], each);
     born++;
   }
+  if (crossed) world.census.hybrids += born;
   world.census.births.set(species, (world.census.births.get(species) ?? 0) + born);
 }
+
+/** Parents at least this far apart (geneticDistance) found a hybrid kind; closer crosses merge back. */
+export const HYBRID_DISTINCT = 14;
+
+/** The hybrid kind for a cross of two species, created the first time such young are born. */
+function hybridSpecies(world: World, a: number, b: number, mother: number): number {
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  const existing = world.species.find((sp) => sp.hybridOf && sp.hybridOf[0] === lo && sp.hybridOf[1] === hi && sp.extinctTick === null);
+  if (existing) return existing.id;
+  // No room for another kind: the young are raised as their mother's kind.
+  if (world.species.filter((sp) => sp.extinctTick === null).length >= MAX_LIVING_SPECIES) return a;
+  const A = world.species.find((sp) => sp.id === a)!;
+  const B = world.species.find((sp) => sp.id === b)!;
+  const L = world.life;
+  const genome = Array.from({ length: GENES }, (_, g) => Math.round((L.genome[mother * GENES + g] + L.mate[mother * GENES + g]) / 2));
+  // A portmanteau of the parents' names.
+  const name = A.name.slice(0, Math.ceil(A.name.length / 2)) + B.name.slice(Math.floor(B.name.length / 2)).toLowerCase();
+  const info = newSpecies(world, name, genome, a);
+  info.hybridOf = [lo, hi];
+  world.events.push({
+    tick: world.tick,
+    type: 'hybrid',
+    significance: 4,
+    title: `A cross between the ${A.name} and the ${B.name} is born: the ${info.name}`,
+    detail: { species: info.id, parents: [a, b], kind: describeGenome(genome) },
+    refKind: 'species',
+    refId: info.id,
+    x: Math.round(L.x[mother]),
+    y: Math.round(L.y[mother]),
+  });
+  return info.id;
+}
+
+/** Register a new kind of creature. */
+function newSpecies(world: World, name: string, founder: number[], parent: number | null): SpeciesInfo {
+  const names = new Set(world.species.map((sp) => sp.name));
+  while (names.has(name)) name = inventName(() => world.rng.next());
+  const id = world.species.reduce((m, sp) => Math.max(m, sp.id), 0) + 1;
+  const info: SpeciesInfo = { id, name, founder, originTick: world.tick, parent, extinctTick: null, peak: 0, markPop: 0, markTick: world.tick };
+  world.species.push(info);
+  return info;
+}
+
+/** Most kinds alive at once; beyond this, new lineages wait for room. */
+export const MAX_LIVING_SPECIES = 48;
+/** How far a population's average genome must move from its kind's founding genome to count as a new kind. */
+export const SPECIATION_MEAN = 5;
+/** …or how far any single trait must move. */
+export const SPECIATION_TRAIT = 26;
+/** Regions per side used to find isolated populations. */
+const REGIONS = 6;
+
+/** How far an average genome has moved from a founder: mean over functional genes, and the largest single move. */
+function divergence(mean: ArrayLike<number>, mo: number, founder: number[]): { avg: number; max: number; gene: number } {
+  let sum = 0;
+  let max = -1;
+  let gene: number = FUNCTIONAL_GENES[0];
+  for (const g of FUNCTIONAL_GENES) {
+    const d = Math.abs(mean[mo + g] - founder[g]);
+    sum += d;
+    if (d > max) {
+      max = d;
+      gene = g;
+    }
+  }
+  return { avg: sum / FUNCTIONAL_GENES.length, max, gene };
+}
+const diverged = (d: { avg: number; max: number }) => d.avg >= SPECIATION_MEAN || d.max >= SPECIATION_TRAIT;
+
+/**
+ * Speciation, from populations rather than individuals, so it reflects real change and not noise:
+ *  - if a whole kind has moved far from its founding genome, it has evolved into a new kind;
+ *  - otherwise, if the kind's population in one region has moved far on its own (isolated by
+ *    distance, climate or terrain), that population splits off as a new kind.
+ */
+function speciate(world: World, pops: Map<number, number>): void {
+  const L = world.life;
+  const size = world.size;
+  let living = 0;
+  for (const sp of world.species) if (sp.extinctTick === null && (pops.get(sp.id) ?? 0) > 0) living++;
+  const index = new Map<number, number>();
+  // Only established kinds split: a sizeable population, half a year or more old.
+  const candidates = world.species.filter((sp) => sp.extinctTick === null && (pops.get(sp.id) ?? 0) >= 120 && world.tick - sp.originTick >= TICKS_PER_DAY * 50);
+  if (!candidates.length) return;
+  candidates.forEach((sp, k) => index.set(sp.id, k));
+  const RR = REGIONS * REGIONS;
+  const sums = new Float64Array(candidates.length * (RR + 1) * GENES);
+  const counts = new Uint32Array(candidates.length * (RR + 1));
+  const regionOf = (s: number) => Math.min(REGIONS - 1, ((L.y[s] * REGIONS) / size) | 0) * REGIONS + Math.min(REGIONS - 1, ((L.x[s] * REGIONS) / size) | 0);
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] === 0) continue;
+    const k = index.get(L.species[s]);
+    if (k === undefined) continue;
+    const r = regionOf(s);
+    for (const slot of [k * (RR + 1) + r, k * (RR + 1) + RR]) {
+      counts[slot]++;
+      const so = slot * GENES;
+      const go = s * GENES;
+      for (let g = 0; g < GENES; g++) sums[so + g] += L.genome[go + g];
+    }
+  }
+  const meanOf = (slot: number) => {
+    const m = new Array<number>(GENES);
+    for (let g = 0; g < GENES; g++) m[g] = Math.round(sums[slot * GENES + g] / counts[slot]);
+    return m;
+  };
+
+  for (const sp of candidates) {
+    if (living >= MAX_LIVING_SPECIES) return;
+    const k = index.get(sp.id)!;
+    const pop = counts[k * (RR + 1) + RR];
+    // ---- The whole kind has changed ----
+    const whole = meanOf(k * (RR + 1) + RR);
+    const dWhole = divergence(whole, 0, sp.founder);
+    if (diverged(dWhole)) {
+      const info = newSpecies(world, inventName(() => world.rng.next()), whole, sp.id);
+      for (let s = 0; s < L.count; s++) if (L.id[s] !== 0 && L.species[s] === sp.id) L.species[s] = info.id;
+      info.peak = info.markPop = pop;
+      pops.set(info.id, pop);
+      pops.set(sp.id, 0);
+      announce(world, 'evolution', `The ${sp.name} have evolved into a new kind: the ${info.name}`, sp, info, whole, dWhole, pop, sp.founder);
+      continue; // the old kind is now gone; lifeDaily records its end
+    }
+    // ---- One isolated population has changed ----
+    let best = -1;
+    let bestScore = 0;
+    let bestD = dWhole;
+    for (let r = 0; r < RR; r++) {
+      const slot = k * (RR + 1) + r;
+      if (counts[slot] < 40 || counts[slot] > pop * 0.85) continue;
+      const d = divergence(sums.subarray(slot * GENES, slot * GENES + GENES).map((v) => v / counts[slot]), 0, sp.founder);
+      const score = d.avg / SPECIATION_MEAN + d.max / SPECIATION_TRAIT;
+      if (diverged(d) && score > bestScore) {
+        bestScore = score;
+        best = r;
+        bestD = d;
+      }
+    }
+    if (best < 0) continue;
+    const local = meanOf(k * (RR + 1) + best);
+    // Members of that region that are nearer the local type than the founding one.
+    const group: number[] = [];
+    for (let s = 0; s < L.count; s++) {
+      if (L.id[s] === 0 || L.species[s] !== sp.id || regionOf(s) !== best) continue;
+      if (geneticDistance(L.genome, s * GENES, local, 0) <= geneticDistance(L.genome, s * GENES, sp.founder, 0)) group.push(s);
+    }
+    if (group.length < 40) continue;
+    const info = newSpecies(world, inventName(() => world.rng.next()), local, sp.id);
+    for (const s of group) L.species[s] = info.id;
+    info.peak = info.markPop = group.length;
+    pops.set(info.id, group.length);
+    pops.set(sp.id, pop - group.length);
+    living++;
+    announce(world, 'speciation', `A new kind has arisen from the ${sp.name}: the ${info.name}`, sp, info, local, bestD, group.length, sp.founder);
+    return; // one split at a time; others can follow at the next check
+  }
+}
+
+function announce(world: World, type: string, title: string, parent: SpeciesInfo, info: SpeciesInfo, genome: number[], d: { avg: number; max: number; gene: number }, members: number, founder: number[]): void {
+  const L = world.life;
+  let x = 0;
+  let y = 0;
+  let n = 0;
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] !== 0 && L.species[s] === info.id) {
+      x += L.x[s];
+      y += L.y[s];
+      n++;
+    }
+  }
+  x = n ? Math.round(x / n) : 0;
+  y = n ? Math.round(y / n) : 0;
+  const up = genome[d.gene] > founder[d.gene];
+  world.events.push({
+    tick: world.tick,
+    type,
+    significance: 4,
+    title,
+    detail: {
+      species: info.id,
+      parent: parent.id,
+      kind: describeGenome(genome),
+      members,
+      trait: `${up ? 'more' : 'less'} ${GENE_LABELS[d.gene] ?? 'different'}`,
+      divergence: +d.avg.toFixed(1),
+      centre: regionName(world, Math.min(world.size - 1, Math.max(0, x)), Math.min(world.size - 1, Math.max(0, y))),
+    },
+    refKind: 'species',
+    refId: info.id,
+    x,
+    y,
+  });
+}
+
+const GENE_LABELS: Record<number, string> = {
+  [Gene.Size]: 'size',
+  [Gene.Speed]: 'speed',
+  [Gene.Sense]: 'keen senses',
+  [Gene.Diet]: 'meat in the diet',
+  [Gene.Fertility]: 'young per litter',
+  [Gene.Care]: 'parental care',
+  [Gene.Thermal]: 'love of warmth',
+  [Gene.Aggression]: 'aggression',
+  [Gene.Social]: 'herding',
+  [Gene.Lifespan]: 'longevity',
+  [Gene.Thrift]: 'water economy',
+  [Gene.Caution]: 'caution',
+  [Gene.Mutability]: 'mutability',
+  [Gene.Learning]: 'learning',
+  [Gene.Choosiness]: 'choosiness',
+  [Gene.Armor]: 'armour',
+};
 
 // ---------------------------------------------------------------- think ---
 
@@ -453,6 +716,14 @@ function think(world: World, s: number): void {
           // Parasites pass between close neighbours.
           if (d2 < 2.25 && L.parasites[t] > L.parasites[s] + 20 && rng.next() < 0.03) L.parasites[s] += 5;
         } else {
+          // A different kind, but perhaps close enough to breed with: how close depends on her choosiness.
+          if (fertile && L.sex[t] === 1 && d2 < mateD && L.age[t] >= L.maturity[t] && L.cool[t] === 0 && L.energy[t] > L.emax[t] * 0.4) {
+            const tolerance = 4 + 26 * (1 - g[o + Gene.Choosiness] / 255);
+            if (geneticDistance(g, o, L.genome, t * GENES) < tolerance) {
+              mate = t;
+              mateD = d2 * 1.5; // her own kind is still preferred when one is about
+            }
+          }
           // A hunter on the chase is alarming from afar; one merely passing by only when close.
           if (L.meatEff[t] > 0.3 && L.mass[t] * (0.6 + 1.2 * (L.genome[t * GENES + Gene.Aggression] / 255)) >= mass) {
             const alarm = L.act[t] === Act.Hunt ? d2 : d2 * 4;
@@ -483,7 +754,8 @@ function think(world: World, s: number): void {
   // ---- Decide ----
   // Desperate animals take risks: thirst and hunger shrink the distance at which they bolt.
   const desperate = L.water[s] < 22 || ef < 0.25;
-  const caution = sense * (0.35 + 0.65 * (g[o + Gene.Caution] / 255)) * (desperate ? 0.35 : 1);
+  // A creature that has survived an attack keeps its distance for a long time afterwards.
+  const caution = sense * (0.35 + 0.65 * (g[o + Gene.Caution] / 255)) * (1 + 0.7 * (L.wary[s] / 255)) * (desperate ? 0.35 : 1);
   if (threat >= 0 && threatD < caution * caution) {
     const ddx = L.x[threat] - x;
     const ddy = L.y[threat] - y;
@@ -825,6 +1097,7 @@ export function lifeStep(world: World): void {
       if (L.health[s] > 80 && L.energy[s] > emax * 0.7) L.parasites[s] = p > 3 ? p - 3 : 0; // a well-fed body fights them off
       else if (p < 255 && rng.next() < 0.4) L.parasites[s] = p + 1;
     }
+    if ((L.age[s] + s) % TICKS_PER_DAY === 0 && L.wary[s] > 0) L.wary[s] = L.wary[s] > 4 ? L.wary[s] - 4 : 0; // fear fades
 
     // ---- Mind ----
     if ((tick + s) % 3 === 0 || L.act[s] === Act.Idle) think(world, s);
@@ -857,7 +1130,9 @@ export function lifeStep(world: World): void {
           if (bite > v - GRAZE_FLOOR) bite = v - GRAZE_FLOOR;
           if (bite <= 0) break;
           world.vegetation[j] = v - bite;
-          L.energy[s] += bite * VEG_ENERGY * L.plantEff[s];
+          // Practice makes a better forager: picking the best shoots, wasting less.
+          L.energy[s] += bite * VEG_ENERGY * L.plantEff[s] * (0.85 + 0.3 * (L.forage[s] / 255));
+          if (L.forage[s] < 255 && rng.next() < 0.004 + 0.03 * (g[o + Gene.Learning] / 255)) L.forage[s]++;
           if (L.energy[s] > emax) L.energy[s] = emax;
           // Fresh greens carry water.
           const w = L.water[s] + bite * 0.5 * (world.moisture[j] / 255);
@@ -920,7 +1195,13 @@ export function lifeStep(world: World): void {
         else if (L.health[t] < 60 || L.energy[t] < L.emax[t] * 0.3 || L.parasites[t] > 120) p *= 1.5;
         else if (L.age[t] > L.lifespan[t] * 0.8) p *= 1.3;
         else p *= 0.3;
-        if (rng.next() < p) {
+        // Experience makes a better hunter; horns and plates make a harder kill.
+        p *= (0.7 + 0.6 * (L.hunt[s] / 255)) * (1 - 0.55 * (L.genome[t * GENES + Gene.Armor] / 255));
+        const learnH = g[o + Gene.Learning] / 255;
+        const success = rng.next() < p;
+        const gain = Math.floor((success ? 7 : 2.5) * learnH + rng.next());
+        L.hunt[s] = L.hunt[s] + gain > 255 ? 255 : L.hunt[s] + gain;
+        if (success) {
           const carcass = 100 * L.mass[t] + L.energy[t] * 0.5;
           const room = (emax - L.energy[s]) / L.meatEff[s];
           const eaten = carcass < room ? carcass : room;
@@ -933,6 +1214,9 @@ export function lifeStep(world: World): void {
           L.rest[s] = 30;
         } else {
           L.health[t] -= 6 + rng.next() * 10;
+          // The prey that got away remembers.
+          const w = L.wary[t] + 40 + Math.round(90 * (L.genome[t * GENES + Gene.Learning] / 255));
+          L.wary[t] = w > 255 ? 255 : w;
           L.rest[s] = 25;
         }
         L.act[s] = Act.Idle;
@@ -947,7 +1231,13 @@ export function lifeStep(world: World): void {
           break;
         }
         if (best === 255) {
-          // No known water nearby: wander and hope.
+          // No water in sight: head back to the last place it drank, if it remembers one…
+          if (L.memX[s] !== 0) {
+            const r = moveToward(world, s, L.memX[s] - 0.5, L.memY[s] - 0.5, pace * 1.3);
+            if (r === 1 || r === -1) L.memX[s] = L.memY[s] = 0; // arrived (or cannot get there) and still no water: forget it
+            break;
+          }
+          // …otherwise wander and hope.
           if (moveToward(world, s, L.tx[s], L.ty[s], pace) !== 0) wanderTarget(world, s, 10), (L.act[s] = Act.SeekWater);
           break;
         }
@@ -970,6 +1260,9 @@ export function lifeStep(world: World): void {
         break;
       }
       case Act.Drink: {
+        // Remember where water was found.
+        L.memX[s] = (L.x[s] | 0) + 1;
+        L.memY[s] = (L.y[s] | 0) + 1;
         const w = L.water[s] + 15;
         L.water[s] = w > 100 ? 100 : w;
         if (w >= 100) L.act[s] = Act.Idle;
@@ -991,6 +1284,7 @@ export function lifeStep(world: World): void {
         L.gest[s] = Math.max(60, Math.min(65535, Math.round(L.lifespan[s] * 0.08)));
         L.mate.set(L.genome.subarray(t * GENES, t * GENES + GENES), o);
         L.sireId[s] = L.id[t];
+        L.sireSp[s] = L.species[t];
         L.cool[t] = 120;
         L.energy[t] -= L.emax[t] * 0.03;
         L.act[s] = Act.Idle;
@@ -1007,7 +1301,11 @@ export function lifeStep(world: World): void {
         const dy = L.y[m] - L.y[s];
         const d2 = dx * dx + dy * dy;
         if (d2 > 1.5) moveToward(world, s, L.x[m], L.y[m], L.speed[s] * 0.8);
-        else if (L.energy[s] < emax * 0.7 && L.energy[m] > L.emax[m] * 0.45) {
+        else if (rng.next() < 0.05 * (g[o + Gene.Learning] / 255)) {
+          // Watching its mother: the young pick up her skills.
+          if (L.forage[s] < L.forage[m]) L.forage[s]++;
+          if (L.hunt[s] < L.hunt[m]) L.hunt[s]++;
+        } else if (L.energy[s] < emax * 0.7 && L.energy[m] > L.emax[m] * 0.45) {
           // Nursing: generosity is the mother's Care gene.
           const give = 0.6 * (L.genome[m * GENES + Gene.Care] / 255) * Math.pow(L.mass[m], 0.75);
           L.energy[m] -= give;
@@ -1045,6 +1343,7 @@ export function lifeDaily(world: World): void {
   const pops = new Map<number, number>();
   for (let s = 0; s < L.count; s++) if (L.id[s] !== 0) pops.set(L.species[s], (pops.get(L.species[s]) ?? 0) + 1);
   const date = worldDate(world.tick);
+  if (date.day % 5 === 0) speciate(world, pops);
   if (date.day === 1 && date.year > 1) {
     const living = world.species.filter((sp) => (pops.get(sp.id) ?? 0) > 0);
     world.events.push({

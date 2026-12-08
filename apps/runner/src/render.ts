@@ -4,7 +4,7 @@
  * creature. Pure Node (zlib only), so the daily run needs nothing installed.
  */
 import { deflateSync } from 'node:zlib';
-import { Gene, GENES, SEA_LEVEL, Water, biomeAt, hash2, seasonalOffset, worldDate, type World } from '@genesis/engine';
+import { Gene, GENES, SEA_LEVEL, Water, biomeAt, hash2, lavaGlow, valueNoise, seasonalOffset, worldDate, type World } from '@genesis/engine';
 
 type RGB = [number, number, number];
 const hex = (h: number): RGB => [(h >> 16) & 255, (h >> 8) & 255, h & 255];
@@ -28,6 +28,15 @@ const COL = {
   deep: hex(0x10263a),
   ember: hex(0xff6a1a),
   ash: hex(0x4a4541),
+  reef: hex(0x3fc7c0),
+  coral: hex(0xe7877a),
+  savanna: hex(0xc2b25a),
+  mangrove: hex(0x3c6b3e),
+  basalt: hex(0x2b2a2c),
+  lava: hex(0xff4a12),
+  badlands: hex(0xb4673c),
+  moor: hex(0x7f6f78),
+  alpine: hex(0x93b35a),
 };
 
 const lerp = (a: RGB, b: RGB, t: number): RGB => {
@@ -60,6 +69,7 @@ export function renderRgb(world: World, scale = 1): { width: number; height: num
   const date = worldDate(world.tick);
   const seasonT = seasonalOffset(date.yearPhase);
   const autumn = date.seasonIndex === 2 ? 1 : date.seasonIndex === 3 ? 0.35 : 0;
+  const glow = lavaGlow(world);
   const h = (x: number, y: number) => s.height[Math.min(size - 1, Math.max(0, y)) * size + Math.min(size - 1, Math.max(0, x))];
 
   const cell = new Array<RGB>(size * size);
@@ -71,6 +81,7 @@ export function renderRgb(world: World, scale = 1): { width: number; height: num
       if (w === Water.Ocean) {
         const depth = Math.min(1, (SEA_LEVEL - s.height[i]) / 0.16);
         col = lerp(COL.shallow, COL.deep, Math.sqrt(depth));
+        if (biomeAt(world, i) === 17) col = lerp(COL.reef, COL.coral, hash2(world.seed ^ 0xc0, x >> 1, y >> 1) > 0.78 ? 0.6 : 0.05);
       } else if (w === Water.Lake || w === Water.River) {
         col = w === Water.River ? lerp(COL.fresh, COL.grass, 0.25 * (1 - s.river[i] / 255)) : COL.fresh;
       } else {
@@ -89,6 +100,15 @@ export function renderRgb(world: World, scale = 1): { width: number; height: num
           col = lerp(col, green, v * 5);
         }
         if (b === 10) col = lerp(col, COL.wetland, 0.5);
+        else if (b === 14) col = lerp(col, COL.savanna, 0.55);
+        else if (b === 15) col = lerp(col, COL.mangrove, 0.7);
+        else if (b === 19) col = lerp(col, COL.badlands, 0.75);
+        else if (b === 20) col = lerp(col, COL.moor, 0.5);
+        else if (b === 18) col = lerp(col, COL.alpine, 0.45);
+        const vol = s.volcanic[i];
+        // Dark basalt on the upper cone, streaked where old lava flows ran.
+        if (vol > 165) col = lerp(col, COL.basalt, ((vol - 165) / 90) * (0.55 + 0.45 * valueNoise(world.seed ^ 0x1a7a, x / 3, y / 3)) * (1 - v * 1.5));
+        if (glow > 0 && vol > 150 && world.vegetation[i] === 0) col = lerp(col, COL.lava, glow * Math.min(1, (vol - 150) / 60));
         const steep = s.slope[i];
         if (steep > 0.35) col = lerp(col, COL.rock, (steep - 0.35) * 2.2 * (1 - v * 0.6));
         if (t + seasonT < 0) col = lerp(col, COL.snow, -(t + seasonT) / 6);
@@ -97,7 +117,7 @@ export function renderRgb(world: World, scale = 1): { width: number; height: num
         // Hill shading, lit from the north-west.
         const dx = h(x + 1, y) - h(x - 1, y);
         const dy = h(x, y + 1) - h(x, y - 1);
-        const shade = Math.max(0.55, Math.min(1.35, 1 - (dx + dy) * 9));
+        const shade = Math.max(0.5, Math.min(1.4, 1 - (dx + dy) * 22));
         const jitter = 0.95 + hash2(world.seed, x, y) * 0.1;
         col = [col[0] * shade * jitter, col[1] * shade * jitter, col[2] * shade * jitter];
       }

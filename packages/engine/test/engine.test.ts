@@ -75,6 +75,7 @@ describe('simulation', () => {
   });
   it('destroyed vegetation does not reappear without living neighbours', () => {
     const w = createWorld(11, 64);
+    w.lifeSeeded = true; // plants alone: no animals to carry seeds in
     // Sterilise a block and a lone cell inside it.
     for (let y = 20; y < 44; y++) for (let x = 20; x < 44; x++) w.vegetation[y * 64 + x] = 0;
     step(w, TICKS_PER_DAY * 3);

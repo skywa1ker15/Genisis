@@ -20,6 +20,10 @@ interface Day {
   storms: number;
   births: number;
   deaths: number;
+  /** Absent before era 2. */
+  mutations?: number;
+  hybrids?: number;
+  era?: number;
   image: string | null;
   highlights: { title: string; significance: number; type: string }[];
 }
@@ -193,10 +197,12 @@ function renderSide(): void {
     card('Plant cover', pct(cur.vegCover), prev ? cur.vegCover - prev.vegCover : null, pct),
     card('Births', int(cur.births), null, int),
     card('Deaths', int(cur.deaths), null, int),
+    ...(cur.mutations != null ? [card('Mutations', int(cur.mutations), null, int)] : []),
+    ...(cur.hybrids != null ? [card('Hybrid births', int(cur.hybrids), null, int)] : []),
     card('Mean temp', `${cur.meanTemp.toFixed(1)} °C`, prev ? cur.meanTemp - prev.meanTemp : null, (n) => `${n.toFixed(1)}°`),
   );
   $('tl-date').textContent = fmtDate(cur.date);
-  $('tl-wdate').textContent = `· ${cur.worldDate}${cur.drought ? ' · drought' : ''}${cur.fires ? ` · ${cur.fires} fire${cur.fires > 1 ? 's' : ''}` : ''}`;
+  $('tl-wdate').textContent = `· ${cur.era && cur.era > 1 ? `Era ${cur.era} · ` : ''}${cur.worldDate}${cur.drought ? ' · drought' : ''}${cur.fires ? ` · ${cur.fires} fire${cur.fires > 1 ? 's' : ''}` : ''}`;
   const list = $('tl-highlights');
   list.replaceChildren();
   if (!cur.highlights.length) list.append(Object.assign(el('li', 'none'), { textContent: 'A quiet day on the island.' }));

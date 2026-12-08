@@ -12,6 +12,7 @@ import { generateStaticWorld, type StaticWorld } from './worldgen.ts';
 import { SNAPSHOT_SCHEMA, rebuildDerived, type Fire, type Storm, type World } from './world.ts';
 import { LIFE_FIELDS, Life, type SpeciesInfo } from './organisms.ts';
 import { newCensus, newLifeCache, refreshMaps } from './life.ts';
+import { newVolcano, type VolcanoState } from './volcano.ts';
 
 interface Header {
   schema: number;
@@ -28,6 +29,8 @@ interface Header {
   lifeCount?: number;
   nextOrgId?: number;
   species?: SpeciesInfo[];
+  // Added in schema 3.
+  volcano?: VolcanoState;
   sections: { name: string; bytes: number }[];
 }
 
@@ -75,6 +78,7 @@ export function encodeSnapshot(world: World): Uint8Array {
     lifeCount: world.life.count,
     nextOrgId: world.nextOrgId,
     species: world.species,
+    volcano: world.volcano,
     sections: sections.map(([name, b]) => ({ name, bytes: b.byteLength })),
   };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -145,6 +149,7 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     storms: header.storms,
     fires: header.fires,
     drought: header.drought,
+    volcano: header.volcano ?? newVolcano(header.seed),
     nextId: header.nextId,
     heightDelta: new Map(),
     events: [],

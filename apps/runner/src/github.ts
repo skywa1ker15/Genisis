@@ -43,6 +43,15 @@ const HOUR = 3_600_000;
 export const MAX_EVENTS = 6000;
 /** Daily pictures kept for every day this recent; older ones are thinned to one a week. */
 export const KEEP_ALL_DAYS = 120;
+/**
+ * The island generation the engine builds. A state directory from an older era
+ * cannot be continued (the terrain and the creatures' make-up changed), so its
+ * world is archived and a new island is born; the chronicle and timeline carry on.
+ *   1 — the first 512-cell island.
+ *   2 — the larger 768-cell island: volcano, new biomes, mutation, speciation, hybrids and learning.
+ */
+export const CURRENT_ERA = 2;
+export const WORLD_SIZE = 768;
 
 export interface Meta {
   seed: number;
@@ -54,6 +63,10 @@ export interface Meta {
   nextEventId: number;
   /** The recording of the latest run, if there is one. */
   replay?: { startTick: number; endTick: number; frames: number } | null;
+  /** Island generation (absent = 1). */
+  era?: number;
+  /** When the current island was born, if it is not the first. */
+  eraStartedAt?: number;
 }
 export interface EventRow {
   id: number;
@@ -100,6 +113,11 @@ export interface DayRow {
   storms: number;
   births: number;
   deaths: number;
+  /** Genes changed by copying errors, and hybrid young, since the previous run (absent before era 2). */
+  mutations?: number;
+  hybrids?: number;
+  /** Which island this was: era 2 is the larger island with a volcano. */
+  era?: number;
   image: string | null;
   highlights: { title: string; significance: number; type: string }[];
 }
@@ -193,7 +211,7 @@ export function thinDays(days: DayRow[], keepAll = KEEP_ALL_DAYS): string[] {
   return removed;
 }
 
-function statsWithCensus(world: World): { stats: ReturnType<typeof computeStats>; births: number; deaths: number; data: unknown } {
+function statsWithCensus(world: World): { stats: ReturnType<typeof computeStats>; births: number; deaths: number; mutations: number; hybrids: number; data: unknown } {
   const census = drainCensus(world);
   const births: Record<string, number> = {};
   const deaths: Record<string, Record<string, number>> = {};
@@ -212,7 +230,14 @@ function statsWithCensus(world: World): { stats: ReturnType<typeof computeStats>
     deaths[sp] = d;
   }
   const stats = computeStats(world);
-  return { stats, births: nb, deaths: nd, data: { ...stats, census: { births, deaths, kills: census.kills } } };
+  return {
+    stats,
+    births: nb,
+    deaths: nd,
+    mutations: census.mutations,
+    hybrids: census.hybrids,
+    data: { ...stats, census: { births, deaths, kills: census.kills, mutations: census.mutations, hybrids: census.hybrids } },
+  };
 }
 
 function toRows(events: WorldEvent[], meta: Meta): EventRow[] {
@@ -272,10 +297,29 @@ export function runDaily(opts: DailyOptions): DailyResult {
   let recorder: ReplayRecorder | null = null;
   const newEvents: EventRow[] = [];
 
-  if (!meta) {
+  if (meta && (meta.era ?? 1) < CURRENT_ERA) {
+    // ---- A new era: archive the old island and raise a new one, keeping the history ----
+    const from = meta.era ?? 1;
+    mkdirSync(store.p('archive'), { recursive: true });
+    for (const f of ['world.gns.gz', 'previous.gns.gz']) {
+      if (existsSync(store.p(f))) renameSync(store.p(f), store.p(`archive/era${from}-${f}`));
+    }
+    rmSync(store.p('replay.bin.gz'), { force: true });
+    world = createWorld(meta.seed, opts.size ?? WORLD_SIZE);
+    world.events.unshift({
+      tick: 0,
+      type: 'new_era',
+      significance: 5,
+      title: `Era ${CURRENT_ERA}: a larger island rises from the sea, crowned by ${world.volcano.name}`,
+      detail: { era: CURRENT_ERA, previousEra: from, previousVersion: meta.version, size: world.size },
+    });
+    meta = { ...meta, size: world.size, genesisAt: now, simTick: 0, lastRunAt: now, era: CURRENT_ERA, eraStartedAt: now, replay: null };
+    status = 'genesis';
+    log(`New era ${CURRENT_ERA}: archived the era ${from} island and created a ${world.size}×${world.size} world.`);
+  } else if (!meta) {
     const seed = opts.seed ?? randomInt(1, 2 ** 31 - 1);
-    world = createWorld(seed, opts.size ?? 512);
-    meta = { seed, size: world.size, genesisAt: now, version: 0, simTick: 0, lastRunAt: now, nextEventId: 1 };
+    world = createWorld(seed, opts.size ?? WORLD_SIZE);
+    meta = { seed, size: world.size, genesisAt: now, version: 0, simTick: 0, lastRunAt: now, nextEventId: 1, era: CURRENT_ERA };
     status = 'genesis';
     log(`Genesis: created a ${world.size}×${world.size} world.`);
   } else {
@@ -312,7 +356,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
   // ---- Persist ------------------------------------------------------------
   meta.version++;
   newEvents.push(...toRows(drainEvents(world), meta));
-  const { stats, births, deaths, data } = statsWithCensus(world);
+  const { stats, births, deaths, mutations, hybrids, data } = statsWithCensus(world);
   const gz = store.saveWorld(world, status !== 'genesis');
   if (recorder && recorder.length > 0) {
     writeAtomic(store.p('replay.bin.gz'), gzipSync(recorder.encode(), { level: 9 }));
@@ -349,6 +393,9 @@ export function runDaily(opts: DailyOptions): DailyResult {
     storms: stats.activeStorms,
     births: births + (sameDay?.births ?? 0),
     deaths: deaths + (sameDay?.deaths ?? 0),
+    mutations: mutations + (sameDay?.mutations ?? 0),
+    hybrids: hybrids + (sameDay?.hybrids ?? 0),
+    era: meta.era ?? 1,
     image,
     highlights: [...highlights, ...(sameDay?.highlights ?? [])].sort((a, b) => b.significance - a.significance).slice(0, 6),
   });

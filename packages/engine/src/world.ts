@@ -8,8 +8,9 @@ import { SEA_LEVEL, Water, generateStaticWorld, type StaticWorld } from './world
 import { dailyStep, envStep } from './environment.ts';
 import { Life, type SpeciesInfo } from './organisms.ts';
 import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
+import { newVolcano, volcanoDaily, type VolcanoState } from './volcano.ts';
 
-export const SNAPSHOT_SCHEMA = 2;
+export const SNAPSHOT_SCHEMA = 3;
 
 export interface Storm {
   id: number;
@@ -68,6 +69,7 @@ export interface World {
   storms: Storm[];
   fires: Fire[];
   drought: { active: boolean; startTick: number; endTick: number };
+  volcano: VolcanoState;
   nextId: number;
   /** Sparse terrain modifications made by inhabitants: cell index → height delta ×10000. */
   heightDelta: Map<number, number>;
@@ -94,8 +96,12 @@ export function capacity(stat: StaticWorld, i: number, moisture: number, soil: n
   const soilF = 0.62 + (0.38 * soil) / 255;
   const h = stat.height[i];
   const alpine = h < 0.7 ? 1 : h > 0.9 ? 0 : 1 - (h - 0.7) / 0.2;
-  const beach = h < SEA_LEVEL + 0.006 ? 0.25 : 1;
-  return 255 * moist * soilF * (1 - stat.slope[i] * 0.75) * alpine * beach;
+  // Bare sand, except on warm wet shores where mangroves take root.
+  const beach = h < SEA_LEVEL + 0.006 ? (stat.baseTemp[i] > 20 && stat.rainBase[i] > 0.35 ? 0.8 : 0.25) : 1;
+  // Fresh lava near the crater is barren; the ash further down is fertile (see soil).
+  const vol = stat.volcanic[i];
+  const lava = vol > 150 ? 1 - 0.9 * ((vol - 150) / 105) : 1;
+  return 255 * moist * soilF * (1 - stat.slope[i] * 0.75) * alpine * beach * lava;
 }
 
 /** Plant growth suitability of a temperature, 0..1. */
@@ -106,7 +112,7 @@ export function tempSuit(t: number): number {
   return 1;
 }
 
-export function createWorld(seed: number, size = 512): World {
+export function createWorld(seed: number, size = 768): World {
   const stat = generateStaticWorld(seed, size);
   const n = size * size;
   const world: World = {
@@ -125,6 +131,7 @@ export function createWorld(seed: number, size = 512): World {
     storms: [],
     fires: [],
     drought: { active: false, startTick: 0, endTick: 0 },
+    volcano: newVolcano(seed),
     nextId: 1,
     heightDelta: new Map(),
     events: [],
@@ -150,7 +157,7 @@ export function createWorld(seed: number, size = 512): World {
       // Solve rain = evap + drainage for moisture (see envStep).
       const m = clamp((rb * 1.6 - evapK * 0.15) / (evapK / 255 + 0.004), stat.waterProx[i], 255);
       world.moisture[i] = Math.round(m);
-      const soil = clamp(45 + 150 * valueNoise(seed + 131, x / 9, y / 9) * (1 - stat.slope[i]) + 40 * rb, 5, 255);
+      const soil = clamp(45 + 150 * valueNoise(seed + 131, x / 9, y / 9) * (1 - stat.slope[i]) + 40 * rb + 0.35 * stat.volcanic[i], 5, 255);
       world.soil[i] = Math.round(soil);
       const k = capacity(stat, i, m, soil) * Math.min(1, tempSuit(t) * 1.6);
       world.vegetation[i] = Math.round(k * (0.5 + 0.45 * valueNoise(seed + 151, x / 5, y / 5)));
@@ -176,6 +183,7 @@ export function step(world: World, ticks: number, afterTick?: (world: World) => 
     lifeStep(world);
     if (world.tick % TICKS_PER_DAY === 0) {
       dailyStep(world);
+      volcanoDaily(world);
       lifeDaily(world);
     }
     if (afterTick) afterTick(world);
