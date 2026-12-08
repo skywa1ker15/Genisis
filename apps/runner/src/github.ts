@@ -33,6 +33,7 @@ import {
   step,
   type World,
   type WorldEvent,
+  seedLife,
 } from '@genesis/engine';
 import { renderPng } from './render.ts';
 import { WorldStore } from './store.ts';
@@ -306,6 +307,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
     }
     rmSync(store.p('replay.bin.gz'), { force: true });
     world = createWorld(meta.seed, opts.size ?? WORLD_SIZE);
+    seedLife(world); // creatures are on the new island from the first picture, not only after the next run
     world.events.unshift({
       tick: 0,
       type: 'new_era',
@@ -319,6 +321,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
   } else if (!meta) {
     const seed = opts.seed ?? randomInt(1, 2 ** 31 - 1);
     world = createWorld(seed, opts.size ?? WORLD_SIZE);
+    seedLife(world);
     meta = { seed, size: world.size, genesisAt: now, version: 0, simTick: 0, lastRunAt: now, nextEventId: 1, era: CURRENT_ERA };
     status = 'genesis';
     log(`Genesis: created a ${world.size}×${world.size} world.`);
@@ -333,7 +336,10 @@ export function runDaily(opts: DailyOptions): DailyResult {
     missedRuns = Math.max(0, Math.round(gap / (24 * HOUR)) - 1);
     const target = Math.floor(((now - meta.genesisAt) / HOUR) * TICKS_PER_REAL_HOUR);
     const due = opts.forceTicks ?? Math.min(opts.maxTicks ?? TICKS_PER_REAL_HOUR * 72, target - world.tick);
-    if (due < 60 && !loaded.recovered) {
+    // A world saved before its creatures were placed (an era begun by an older runner) gets them now.
+    const unseeded = !world.lifeSeeded;
+    if (unseeded) seedLife(world);
+    if (due < 60 && !loaded.recovered && !unseeded) {
       log(`World is up to date (${Math.max(0, due)} ticks due); skipping.`);
       return { status: 'skipped', version: meta.version, simTick: world.tick, ticks: 0, simMs: 0, population: world.life.alive, missedRuns };
     }
