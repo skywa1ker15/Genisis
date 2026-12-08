@@ -1,0 +1,88 @@
+name: Daily island
+
+# Advances the island once a day and publishes it to GitHub Pages.
+# Everything happens on GitHub: the world is stored as files on the
+# `world-data` branch, and no outside service, API or AI is used.
+# The world clock is tied to real time, so a late or missed run is made up by
+# the next one, and a duplicate run finds nothing to do.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['apps/web/**', 'apps/runner/**', 'packages/engine/**', '.github/workflows/island.yml']
+
+concurrency:
+  group: island
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  # Only used once, to carry over the world from the older Cloudflare runner if one exists.
+  CLOUDFLARE_ACCOUNT_ID: cb4ca16c570f7bdd17425530e7f38284
+  D1_DATABASE_ID: bbd7681c-c034-4e29-a598-3ae92ae25416
+
+jobs:
+  island:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}timeline.html
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Load the world
+        run: |
+          if git ls-remote --exit-code --heads origin world-data >/dev/null; then
+            git fetch --depth 1 origin world-data
+            git worktree add --detach state FETCH_HEAD
+          else
+            echo "No world-data branch yet: this run creates the world."
+            git worktree add --detach state HEAD
+            git -C state rm -rq .
+            git -C state clean -fdq
+          fi
+
+      - name: Advance the world to now
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx tsx apps/runner/src/github.ts --state state --import-d1
+
+      - name: Save the world
+        working-directory: state
+        run: |
+          version=$(node -p "require('./meta.json').version")
+          git checkout -q --orphan "snapshot-${GITHUB_RUN_ID:-local}"
+          git add -A
+          git -c user.name="genesis-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "World version ${version} · $(date -u +%F)"
+          # One commit holding the current world (plus the previous checkpoint for recovery),
+          # so the branch never grows without bound.
+          for attempt in 1 2 3 4; do
+            git push -f origin HEAD:refs/heads/world-data && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep $((attempt * 10))
+          done
+
+      - name: Build the viewer
+        run: npm run build:static
+
+      - name: Publish the world into the site
+        run: npx tsx apps/runner/src/github.ts --state state --site apps/web/dist/data --publish-only
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/web/dist
+      - id: deploy
+        uses: actions/deploy-pages@v4

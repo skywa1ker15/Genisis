@@ -21,7 +21,7 @@ import {
   type StaticWorld,
   type World,
 } from '@genesis/engine';
-import { ApiError, api, type EventRow, type Head, type StatRow } from './api.ts';
+import { ApiError, STATIC, api, type EventRow, type Head, type StatRow } from './api.ts';
 import type { Playback } from './creatures.ts';
 import { Viewer, type Quality } from './viewer.ts';
 
@@ -95,7 +95,9 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => req
 
 // ------------------------------------------------------------------- boot ---
 async function boot(): Promise<void> {
-  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // The offline shell is only built for the root-hosted app; the static GitHub Pages build refreshes daily and skips it.
+  if (!STATIC && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if (STATIC) $('timeline-link').hidden = false;
   wireChrome();
   const params = new URLSearchParams(location.search);
   if (params.has('daylight')) daylight = true;
@@ -738,10 +740,16 @@ async function renderSettings(body: HTMLElement): Promise<void> {
     h('div', { class: 'row' }, h('div', {}, 'Quality', h('small', {}, 'Low is easiest on older phones and batteries')), seg),
     h('div', { class: 'row' }, h('div', {}, 'Daylight view', h('small', {}, 'Light the world as at midday instead of its real time of day')), sw),
     h('h3', {}, 'Simulation'),
-    h('p', {}, 'The world advances in the cloud about once an hour, at a rate of one world year per real day, whether or not this app is open.'),
+    h(
+      'p',
+      {},
+      STATIC
+        ? 'The world advances once a day on GitHub, at a rate of one world year per real day, whether or not anyone is watching. Nothing outside GitHub is involved.'
+        : 'The world advances in the cloud about once an hour, at a rate of one world year per real day, whether or not this app is open.',
+    ),
   ];
   if (preview) {
-    out.push(h('p', {}, 'This is a preview world generated on this device.'), btn('Connect to my world', () => (location.href = '/')));
+    out.push(h('p', {}, 'This is a preview world generated on this device.'), btn('Connect to my world', () => (location.href = import.meta.env.BASE_URL)));
   } else {
     if (head) {
       out.push(
@@ -755,7 +763,8 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       await api.logout().catch(() => {});
       location.reload();
     }, true);
-    out.push(h('h3', {}, 'Recent cloud runs'), runsBox, h('h3', {}, 'Account'), signOut);
+    if (STATIC) out.push(h('h3', {}, 'Recent daily runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'));
+    else out.push(h('h3', {}, 'Recent cloud runs'), runsBox, h('h3', {}, 'Account'), signOut);
     api
       .runs()
       .then(({ runs }) => {

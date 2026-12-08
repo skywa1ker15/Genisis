@@ -114,7 +114,56 @@ async function fetchBlob(version: number, first: number, count: number, sha256: 
   return new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 }
 
-export const api = {
+/**
+ * Static mode (the GitHub Pages build): the world is published as plain files
+ * next to the app, refreshed by the daily run. There is no login and nothing to post.
+ */
+export const STATIC = import.meta.env.VITE_GENESIS_STATIC === '1';
+const DATA = `${import.meta.env.BASE_URL}data/`;
+
+async function staticJson<T>(name: string): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${DATA}${name}`, { cache: 'no-cache' });
+  } catch {
+    throw new ApiError(0, 'Cannot reach the world right now. Check your connection.');
+  }
+  if (!res.ok) throw new ApiError(res.status, res.status === 404 ? 'The world has not been published yet.' : `Request failed (${res.status})`);
+  return (await res.json()) as T;
+}
+
+async function staticBlob(name: string, sha256: string): Promise<Uint8Array> {
+  const res = await fetch(`${DATA}${name}?h=${sha256.slice(0, 16)}`);
+  if (!res.ok) throw new ApiError(res.status, 'Could not download the world');
+  const gz = new Uint8Array(await res.arrayBuffer());
+  if (hex(await crypto.subtle.digest('SHA-256', gz)) !== sha256) throw new ApiError(0, 'The downloaded world failed its integrity check');
+  return new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+}
+
+let staticEvents: Promise<EventRow[]> | null = null;
+const staticApi = {
+  async status(): Promise<Status> {
+    const hd = await staticJson<Head>('head.json');
+    return { claimed: true, authed: true, serverTime: Date.now(), world: { version: hd.version, simTick: hd.simTick, size: hd.size, genesisAt: hd.genesisAt, lastRunAt: hd.lastRunAt } };
+  },
+  head: () => {
+    staticEvents = null;
+    return staticJson<Head>('head.json');
+  },
+  async events(q: { limit?: number; before?: number; minSig?: number } = {}): Promise<{ events: EventRow[] }> {
+    staticEvents ??= staticJson<EventRow[]>('events.json');
+    const all = await staticEvents; // newest first
+    const out = all.filter((e) => (q.minSig == null || e.significance >= q.minSig) && (q.before == null || e.id < q.before));
+    return { events: out.slice(0, q.limit ?? 50) };
+  },
+  async stats(limit = 168): Promise<{ stats: StatRow[] }> {
+    const all = await staticJson<StatRow[]>('stats.json');
+    return { stats: all.slice(-limit) };
+  },
+  runs: () => staticJson<RunRow[]>('runs.json').then((runs) => ({ runs: runs.slice(0, 12) })),
+};
+
+const liveApi = {
   status: () => call<Status>('/api/status'),
   async claim(passphrase: string): Promise<void> {
     const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
@@ -137,12 +186,16 @@ export const api = {
 
   /** Download, verify, decompress and decode the live checkpoint. */
   async loadWorld(head: Head, stat?: StaticWorld): Promise<World> {
-    return decodeSnapshot(await fetchBlob(head.version, 0, head.chunkCount, head.sha256), stat);
+    const bytes = STATIC ? await staticBlob('world.gns.gz', head.sha256) : await fetchBlob(head.version, 0, head.chunkCount, head.sha256);
+    return decodeSnapshot(bytes, stat);
   },
 
   /** Download the recording of the latest run, if there is one. */
   async loadReplay(head: Head): Promise<Replay | null> {
     if (!head.replay || head.replay.frames === 0) return null;
-    return decodeReplay(await fetchBlob(head.version, head.replay.firstChunk, head.replay.chunkCount, head.replay.sha256));
+    const bytes = STATIC ? await staticBlob('replay.bin.gz', head.replay.sha256) : await fetchBlob(head.version, head.replay.firstChunk, head.replay.chunkCount, head.replay.sha256);
+    return decodeReplay(bytes);
   },
 };
+
+export const api: typeof liveApi = STATIC ? { ...liveApi, ...staticApi } : liveApi;

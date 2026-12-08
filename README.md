@@ -1,8 +1,8 @@
 # GENESIS
 
-A persistent, autonomous artificial world. It lives in the cloud, advances about once an hour whether or not anyone is watching, and can be visited from a phone as an installable app.
+A persistent, autonomous artificial world. It lives on GitHub, advances once a day whether or not anyone is watching, and can be visited from a phone as an installable app.
 
-**Live app:** https://genesis-world.pages.dev
+**Island (GitHub Pages):** https://skywa1ker15.github.io/Genisis/ · **Daily timeline:** https://skywa1ker15.github.io/Genisis/timeline.html
 
 ## Status
 
@@ -17,7 +17,33 @@ A persistent, autonomous artificial world. It lives in the cloud, advances about
 | 7 | Observer system (daily reports, analytics, notifications) | Planned |
 | 8 | Mobile polish and final acceptance | Planned |
 
-## How it works
+## How it runs: entirely on GitHub
+
+The workflow **Daily island** (`.github/workflows/island.yml`) runs once a day (04:17 UTC), and also on demand:
+
+1. Checks out the `world-data` branch, which holds the whole world as plain files: the checkpoint (`world.gns.gz`, plus `previous.gns.gz` for recovery), the chronicle, statistics, run log and one picture of the island per day.
+2. Simulates the world up to "now" — one world year per real day. Missed days are made up on the next run (up to three days per run).
+3. Draws today's top-down picture of the island (terrain, vegetation, water, fires, storms and every creature) as a PNG.
+4. Saves everything back to `world-data` as a single commit, so the branch never grows without bound.
+5. Builds the static app and publishes it, with the world data, to GitHub Pages.
+
+Nothing outside GitHub is used: no database, no API key, no AI. The site has two views:
+
+- **3D island** (`/`) — the full viewer: terrain, forests, weather, and creatures replaying the last stretch of the latest run.
+- **Timeline** (`/timeline.html`) — every day's picture with a timelapse, a before/after divider, a map of where plants grew or were lost, daily statistics and that day's notable events.
+
+Run the same thing locally:
+
+```bash
+npm run simulate:github -- --state state            # create or advance the world in ./state
+npm run build:static
+npm run simulate:github -- --state state --site apps/web/dist/data --publish-only
+npx vite preview apps/web                            # open /timeline.html
+```
+
+On its first run, if the `CLOUDFLARE_API_TOKEN` secret is still set, the workflow carries over the world kept by the older Cloudflare runner (same seed, clock, chronicle and statistics) instead of starting a new one. After that the secret is never used by the island again.
+
+## The original Cloudflare setup
 
 ```
 GitHub Actions (hourly)                Cloudflare

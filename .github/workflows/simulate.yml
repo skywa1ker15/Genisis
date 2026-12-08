@@ -2,9 +2,9 @@ name: Simulate
 
 # Advances the world. The world clock is tied to real time, so a late or
 # skipped run is simply made up by the next one, and a duplicate run is a no-op.
+# The island now runs entirely on GitHub (see island.yml). This older runner,
+# which kept the world in Cloudflare D1, is kept for manual use only.
 on:
-  schedule:
-    - cron: '7 * * * *'
   workflow_dispatch:
 
 # Never run two simulations at once; queue instead of cancelling.

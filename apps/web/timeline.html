@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0e13" />
+    <meta name="description" content="GENESIS — the island's day-by-day timeline." />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <title>GENESIS · Timeline</title>
+  </head>
+  <body class="tl">
+    <header class="tl-head">
+      <div class="brand">GENESIS</div>
+      <div class="tl-title">
+        <div id="tl-world-date" class="world-date">—</div>
+        <div id="tl-sync" class="world-sub"></div>
+      </div>
+      <a class="btn tl-enter" href="./">Enter the 3D island</a>
+    </header>
+
+    <main class="tl-main">
+      <section class="tl-stage-wrap">
+        <div class="seg tl-modes" role="group" aria-label="View">
+          <button data-mode="day" class="on">Day</button>
+          <button data-mode="compare">Before / after</button>
+          <button data-mode="changes">What changed</button>
+        </div>
+        <div class="tl-stage" id="tl-stage">
+          <canvas id="tl-canvas" width="512" height="512" aria-label="Top-down picture of the island"></canvas>
+          <input id="tl-split" class="tl-split" type="range" min="0" max="1000" value="500" aria-label="Before / after divider" hidden />
+          <div id="tl-legend" class="tl-legend" hidden><span class="gain">■ plants grew</span><span class="loss">■ plants lost</span></div>
+          <div id="tl-empty" class="tl-empty" hidden>The first daily picture appears after the first run.</div>
+        </div>
+        <div class="tl-scrub">
+          <button id="tl-prev" class="icon-btn" aria-label="Previous day">◀</button>
+          <button id="tl-play" class="icon-btn" aria-label="Play the timelapse">▶</button>
+          <button id="tl-next" class="icon-btn" aria-label="Next day">▶▶</button>
+          <input id="tl-range" type="range" min="0" max="0" value="0" aria-label="Day" />
+        </div>
+        <div class="tl-daylabel"><b id="tl-date">—</b> <span id="tl-wdate"></span></div>
+      </section>
+
+      <section class="tl-side">
+        <div class="tl-cards" id="tl-cards"></div>
+        <h3>Over time</h3>
+        <div id="tl-charts" class="tl-charts"></div>
+        <h3>That day</h3>
+        <ul id="tl-highlights" class="tl-highlights"></ul>
+      </section>
+    </main>
+
+    <script type="module" src="/src/timeline.ts"></script>
+  </body>
+</html>

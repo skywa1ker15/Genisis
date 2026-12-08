@@ -2,18 +2,25 @@
   "name": "genesis",
   "private": true,
   "version": "0.1.0",
-  "description": "GENESIS — a persistent, autonomous artificial-life world",
+  "description": "GENESIS \u2014 a persistent, autonomous artificial-life world",
   "type": "module",
-  "workspaces": ["packages/*", "apps/*"],
-  "engines": { "node": ">=22" },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/web/tsconfig.json",
     "test": "vitest run",
     "build": "npm run build -w @genesis/web",
+    "build:static": "VITE_GENESIS_STATIC=1 npm run build -w @genesis/web",
     "dev": "npm run dev -w @genesis/web",
     "deploy": "npm run build && wrangler pages deploy --project-name genesis-world --branch main",
     "simulate": "tsx apps/runner/src/main.ts",
     "simulate:local": "tsx apps/runner/src/main.ts --local .local/world.sqlite",
+    "simulate:github": "tsx apps/runner/src/github.ts",
     "export": "tsx apps/runner/src/export.ts",
     "verify": "npm run typecheck && npm test && npm run build"
   },

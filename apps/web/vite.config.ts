@@ -34,8 +34,21 @@ function serviceWorkerManifest(): Plugin {
 
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
+  // The static GitHub Pages build lives under /<repository>/, so it uses relative URLs.
+  base: process.env.VITE_GENESIS_STATIC === '1' ? './' : '/',
   resolve: { alias: { '@genesis/engine': fileURLToPath(new URL('../../packages/engine/src/index.ts', import.meta.url)) } },
-  build: { target: 'es2022', outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 900 },
+  build: {
+    target: 'es2022',
+    outDir: 'dist',
+    emptyOutDir: true,
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        timeline: fileURLToPath(new URL('./timeline.html', import.meta.url)),
+      },
+    },
+  },
   server: { proxy: { '/api': 'http://127.0.0.1:8788' } },
   plugins: [serviceWorkerManifest()],
 });

@@ -1,0 +1,46 @@
+/* The daily timeline page. Builds on style.css (colours, buttons, segmented control). */
+body.tl { overflow: auto; height: auto; min-height: 100%;
+  background: radial-gradient(1200px 700px at 30% -10%, #16324a 0%, rgba(10, 14, 19, 0) 60%), var(--bg); }
+.tl-head { display: flex; align-items: center; gap: 16px; padding: calc(14px + var(--safe-t)) 20px 10px; max-width: 1240px; margin: 0 auto; }
+.tl-title { flex: 1; min-width: 0; }
+.tl-title .world-date { font-size: 17px; }
+.tl-enter { width: auto; padding: 10px 16px; text-decoration: none; font-size: 14px; }
+.tl-main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; padding: 8px 20px 40px; max-width: 1240px; margin: 0 auto; }
+@media (max-width: 860px) { .tl-main { grid-template-columns: 1fr; } .tl-enter { padding: 9px 12px; font-size: 13px; } }
+
+.tl-modes { margin-bottom: 10px; }
+.tl-stage { position: relative; aspect-ratio: 1; width: 100%; border-radius: 18px; overflow: hidden; background: #0d2233;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45), inset 0 0 0 1px var(--line); }
+#tl-canvas { width: 100%; height: 100%; display: block; image-rendering: auto; }
+.tl-split { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.tl-legend { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 12px; font-size: 12px; padding: 6px 10px; border-radius: 10px; background: rgba(6, 9, 13, 0.7); }
+.tl-legend .gain { color: #7dff9a; }
+.tl-legend .loss { color: #ff7a4d; }
+.tl-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 24px; text-align: center; }
+.tl-tag { position: absolute; top: 12px; padding: 4px 9px; font-size: 12px; border-radius: 8px; background: rgba(6, 9, 13, 0.72); pointer-events: none; }
+
+.tl-scrub { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.tl-scrub input[type='range'] { flex: 1; accent-color: var(--accent); }
+.tl-daylabel { margin-top: 6px; font-size: 14px; color: var(--muted); }
+.tl-daylabel b { color: var(--text); }
+
+.tl-side h3 { font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin: 22px 0 10px; }
+.tl-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.tl-card { background: var(--panel-solid); border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+.tl-card .k { font-size: 11.5px; color: var(--muted); }
+.tl-card .v { font-size: 21px; font-weight: 650; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.tl-card .d { font-size: 12px; margin-top: 2px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.tl-card .d.up { color: var(--good); }
+.tl-card .d.down { color: var(--bad); }
+
+.tl-charts { display: grid; gap: 10px; }
+.tl-chart { background: var(--panel-solid); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px 6px; }
+.tl-chart .k { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+.tl-chart svg { width: 100%; height: 64px; display: block; cursor: pointer; }
+
+.tl-highlights { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.tl-highlights li { background: var(--panel-solid); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 14px; display: flex; gap: 10px; align-items: baseline; }
+.tl-highlights .sig { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); transform: translateY(-1px); }
+.tl-highlights .sig.s3 { background: var(--warn); }
+.tl-highlights .sig.s4, .tl-highlights .sig.s5 { background: var(--bad); }
+.tl-highlights .none { color: var(--muted); }

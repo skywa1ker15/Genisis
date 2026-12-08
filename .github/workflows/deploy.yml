@@ -69,8 +69,3 @@ jobs:
           done
           curl -fsS --max-time 20 -o /dev/null https://genesis-world.pages.dev/manifest.webmanifest
           curl -fsS --max-time 20 -o /dev/null https://genesis-world.pages.dev/sw.js
-      - name: Bring the world up to date
-        if: steps.creds.outputs.ready == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npm run simulate
