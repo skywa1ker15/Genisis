@@ -32,7 +32,7 @@ function bodyGeometry(detailed: boolean): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const seg = detailed ? 1 : 0;
   const add = (g: THREE.BufferGeometry, part: Part, shade: (y: number, z: number) => [number, number, number], pivot = 0) => {
-    const geo = g.toNonIndexed();
+    const geo = g.index ? g.toNonIndexed() : g;
     const pos = geo.getAttribute('position');
     const rig = new Float32Array(pos.count * 2);
     const col = new Float32Array(pos.count * 3);

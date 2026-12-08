@@ -8,13 +8,14 @@ import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SEA_LEVEL, Water, biomeAt, hash2, lavaGlow, seasonalOffset, valueNoise, worldDate, type Replay, type World } from '@genesis/engine';
 import { CreatureLayer, type Playback } from './creatures.ts';
+import { DEPTH_RANGE, detailTerrain, makeClouds, makeSea, makeSky, puffTexture, type Clouds, type GroundShader } from './scenery.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
-const QUALITY: Record<Quality, { step: number; trees: number; pixelRatio: number; rain: number }> = {
-  low: { step: 4, trees: 1500, pixelRatio: 1, rain: 400 },
-  medium: { step: 2, trees: 5000, pixelRatio: 1.5, rain: 900 },
-  high: { step: 1, trees: 11000, pixelRatio: 2, rain: 1600 },
+const QUALITY: Record<Quality, { step: number; trees: number; pixelRatio: number; rain: number; shadow: number; rocks: number; clouds: number }> = {
+  low: { step: 4, trees: 1500, pixelRatio: 1, rain: 400, shadow: 0, rocks: 400, clouds: 6 },
+  medium: { step: 2, trees: 5000, pixelRatio: 1.5, rain: 900, shadow: 2048, rocks: 1500, clouds: 10 },
+  high: { step: 1, trees: 11000, pixelRatio: 2, rain: 1600, shadow: 4096, rocks: 3500, clouds: 14 },
 };
 
 const c = (hex: number) => new THREE.Color(hex);
@@ -62,7 +63,14 @@ export class Viewer {
   private moon = new THREE.DirectionalLight(0x8fa8ff, 0);
   private hemi = new THREE.HemisphereLight(0xbfd8ff, 0x3a3326, 0.5);
   private terrain?: THREE.Mesh;
-  private water?: THREE.Mesh;
+  private sea = makeSea();
+  private sky = makeSky();
+  private ground?: GroundShader;
+  private depthTex?: THREE.DataTexture;
+  private clouds?: Clouds;
+  private rocks?: THREE.InstancedMesh;
+  private time = 0;
+  private intro?: { t: number; from: THREE.Vector3; to: THREE.Vector3 };
   private abyss?: THREE.Mesh;
   private trees: THREE.InstancedMesh[] = [];
   private fires?: THREE.Points;
@@ -107,7 +115,10 @@ export class Viewer {
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.zoomToCursor = true;
     this.controls.addEventListener('change', () => (this.dirty = true));
-    this.scene.add(this.sun, this.moon, this.hemi, this.stormGroup, this.sun.target, this.moon.target, this.volcano);
+    this.scene.add(this.sun, this.moon, this.hemi, this.stormGroup, this.sun.target, this.moon.target, this.volcano, this.sky.mesh, this.sea.mesh);
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // The shadow map is redrawn only when the sun moves, not every frame.
+    this.renderer.shadowMap.autoUpdate = false;
     this.scene.fog = new THREE.FogExp2(0x9cc3ea, 0.0009);
 
     this.marker = new THREE.Mesh(
@@ -174,6 +185,8 @@ export class Viewer {
     }
     this.paintTerrain(world);
     this.buildTrees(world);
+    this.buildRocks(world);
+    this.buildClouds(world);
     this.buildFires(world);
     this.buildStorms(world);
     this.buildVolcano(world);
@@ -190,8 +203,14 @@ export class Viewer {
       this.controls.minDistance = size * 0.05;
       this.controls.maxDistance = size * 2.6;
       this.controls.update();
+      // Arrive from high above and settle over the island.
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const to = this.camera.position.clone();
+        this.intro = { t: 0, from: new THREE.Vector3(size * 0.9, size * 1.5 * fit, size * 1.7 * fit), to };
+        this.camera.position.copy(this.intro.from);
+      }
     }
-    this.animating = world.storms.length > 0 || world.burnCells.length > 0 || !!this.smoke;
+    this.animating = true; // the sea, clouds and smoke are always moving
     this.dirty = true;
   }
 
@@ -276,6 +295,7 @@ export class Viewer {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * n * 3), 3));
+    geo.setAttribute('aWater', new THREE.BufferAttribute(new Float32Array(n * n), 1));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
@@ -285,25 +305,59 @@ export class Viewer {
       this.scene.remove(this.terrain);
       this.terrain.geometry.dispose();
     }
-    const mat = (this.terrain?.material as THREE.Material) ?? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
+    let mat = this.terrain?.material as THREE.MeshStandardMaterial | undefined;
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0 });
+      this.ground = detailTerrain(mat);
+    }
     this.terrain = new THREE.Mesh(geo, mat);
+    this.terrain.castShadow = true;
+    this.terrain.receiveShadow = true;
     this.scene.add(this.terrain);
 
-    if (!this.water) {
-      this.water = new THREE.Mesh(
-        new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
-        new THREE.MeshStandardMaterial({ color: 0x1f5f8f, transparent: true, opacity: 0.84, roughness: 0.18, metalness: 0.15 }),
-      );
-      this.scene.add(this.water);
+    // Sun shadows, covering the whole island.
+    const shadow = QUALITY[this.quality].shadow;
+    this.renderer.shadowMap.enabled = shadow > 0;
+    this.sun.castShadow = shadow > 0;
+    if (shadow > 0) {
+      const cam = this.sun.shadow.camera;
+      const half = size * 0.74;
+      cam.left = -half;
+      cam.right = half;
+      cam.top = half;
+      cam.bottom = -half;
+      cam.near = size * 0.1;
+      cam.far = size * 3.2;
+      cam.updateProjectionMatrix();
+      if (this.sun.shadow.mapSize.x !== shadow) {
+        this.sun.shadow.map?.dispose();
+        this.sun.shadow.map = null;
+        this.sun.shadow.mapSize.set(shadow, shadow);
+      }
+      this.sun.shadow.bias = -0.0004;
+      this.sun.shadow.normalBias = (size * 1.6) / shadow + 0.6;
     }
-    this.water.scale.set(size * 6, 1, size * 6);
-    this.water.position.y = 0;
+
+    // The sea reads the seabed around sea level to pale over shallows and break on the shore.
+    const depth = new Uint8Array(size * size);
+    for (let i = 0; i < size * size; i++) {
+      const h = world.stat.water[i] === Water.Ocean ? world.stat.height[i] : Math.max(world.stat.height[i], SEA_LEVEL + 0.01);
+      depth[i] = Math.max(0, Math.min(255, Math.round(((h - SEA_LEVEL) / DEPTH_RANGE) * 127.5 + 127.5)));
+    }
+    this.depthTex?.dispose();
+    this.depthTex = new THREE.DataTexture(depth, size, size, THREE.RedFormat, THREE.UnsignedByteType);
+    this.depthTex.magFilter = this.depthTex.minFilter = THREE.LinearFilter;
+    this.depthTex.needsUpdate = true;
+    this.sea.uniforms.uDepth.value = this.depthTex;
+    this.sea.uniforms.uSize.value = size;
+    this.sea.mesh.scale.set(size * 8, 1, size * 8);
+    this.sea.mesh.position.y = 0;
     // A deep floor beyond the map edge, so open ocean looks the same inside and outside the simulated area.
     if (!this.abyss) {
       this.abyss = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: COL.seabedDeep }));
       this.scene.add(this.abyss);
     }
-    this.abyss.scale.set(size * 6, 1, size * 6);
+    this.abyss.scale.set(size * 8, 1, size * 8);
     this.abyss.position.y = -SEA_LEVEL * this.hscale * 0.55 - 0.5;
   }
 
@@ -314,6 +368,7 @@ export class Viewer {
     const { n, step } = geo.userData as { n: number; step: number };
     const colors = geo.getAttribute('color') as THREE.BufferAttribute;
     const arr = colors.array as Float32Array;
+    const fresh = geo.getAttribute('aWater') as THREE.BufferAttribute;
     const size = world.size;
     const s = world.stat;
     const date = worldDate(world.tick);
@@ -374,6 +429,7 @@ export class Viewer {
           const jitter = 0.94 + hash2(world.seed, x, y) * 0.12;
           col.multiplyScalar(jitter);
         }
+        (fresh.array as Float32Array)[gy * n + gx] = w === Water.Lake || w === Water.River ? 1 : 0;
         const k = (gy * n + gx) * 3;
         arr[k] = col.r;
         arr[k + 1] = col.g;
@@ -381,6 +437,7 @@ export class Viewer {
       }
     }
     colors.needsUpdate = true;
+    fresh.needsUpdate = true;
   }
 
   private buildTrees(world: World): void {
@@ -452,6 +509,8 @@ export class Viewer {
       }
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       this.trees.push(mesh);
       this.scene.add(mesh);
     }
@@ -462,7 +521,7 @@ export class Viewer {
   private static treeGeos(): { conifer: THREE.BufferGeometry; broad: THREE.BufferGeometry; palm: THREE.BufferGeometry } {
     if (Viewer.treeGeoCache) return Viewer.treeGeoCache;
     const paint = (g: THREE.BufferGeometry, rgb: [number, number, number]) => {
-      const geo = g.toNonIndexed();
+      const geo = g.index ? g.toNonIndexed() : g;
       geo.deleteAttribute('uv');
       const n = geo.getAttribute('position').count;
       const col = new Float32Array(n * 3);
@@ -558,6 +617,73 @@ export class Viewer {
     }
   }
 
+  /** Boulders on steep, rocky, volcanic and badland ground. */
+  private buildRocks(world: World): void {
+    if (this.rocks) {
+      this.scene.remove(this.rocks);
+      this.rocks.dispose();
+      (this.rocks.material as THREE.Material).dispose();
+      this.rocks = undefined;
+    }
+    const size = world.size;
+    const s = world.stat;
+    const max = QUALITY[this.quality].rocks;
+    const spots: number[] = [];
+    for (let i = 0; i < size * size; i++) {
+      if (s.water[i] !== Water.Land) continue;
+      const rocky = s.slope[i] > 0.42 || s.volcanic[i] > 170 || (s.rainBase[i] < 0.2 && s.slope[i] > 0.18);
+      if (rocky && hash2(world.seed ^ 0x70c, i % size, (i / size) | 0) < 0.16) spots.push(i);
+    }
+    if (!spots.length) return;
+    const keep = Math.min(1, max / spots.length);
+    if (!Viewer.rockGeo) {
+      const g = new THREE.DodecahedronGeometry(0.5, 0);
+      g.scale(1, 0.7, 0.85);
+      Viewer.rockGeo = g;
+    }
+    const mesh = new THREE.InstancedMesh(Viewer.rockGeo, new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true }), Math.min(max, spots.length));
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const pos = new THREE.Vector3();
+    const scl = new THREE.Vector3();
+    const col = new THREE.Color();
+    let count = 0;
+    for (const i of spots) {
+      if (count >= mesh.count) break;
+      const x = i % size;
+      const y = (i / size) | 0;
+      const r = hash2(world.seed ^ 0x3311, x, y);
+      if (r > keep) continue;
+      const k = (0.7 + hash2(world.seed ^ 0x99aa, x, y) * 1.8) * (size / 512);
+      pos.set(x - size / 2 + r - 0.5, this.groundY(world, i) + k * 0.12, y - size / 2 + hash2(world.seed ^ 0x12, x, y) - 0.5);
+      e.set(r * 6.3, r * 40, r * 17);
+      q.setFromEuler(e);
+      scl.set(k * (0.8 + r), k, k * (1.3 - r * 0.5));
+      mesh.setMatrixAt(count, m4.compose(pos, q, scl));
+      col.copy(s.volcanic[i] > 170 ? COL.basalt : s.rainBase[i] < 0.2 ? COL.badlands : COL.rock).multiplyScalar(0.7 + r * 0.5);
+      mesh.setColorAt(count, col);
+      count++;
+    }
+    mesh.count = count;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    this.rocks = mesh;
+    this.scene.add(mesh);
+  }
+  private static rockGeo?: THREE.BufferGeometry;
+
+  private buildClouds(world: World): void {
+    if (this.clouds) {
+      this.scene.remove(this.clouds.group);
+      this.clouds.material.dispose();
+    }
+    this.clouds = makeClouds(world.size, QUALITY[this.quality].clouds, world.seed);
+    this.scene.add(this.clouds.group);
+  }
+
   /** Smoke over the crater (thicker as pressure builds and after an eruption) and the glow of fresh lava. */
   private buildVolcano(world: World): void {
     if (this.smoke) {
@@ -589,7 +715,7 @@ export class Viewer {
     geo.userData = { seed, height: v.r * (0.9 + 1.4 * thickness), spread: v.r * 0.35, t: 0 };
     const mat = new THREE.PointsMaterial({
       size: Math.max(4, v.r * 0.32),
-      map: Viewer.puff(),
+      map: puffTexture(),
       color: glow > 0.3 ? 0x5a504c : 0xd8d4cf,
       transparent: true,
       opacity: 0.35 + 0.35 * thickness,
@@ -604,22 +730,6 @@ export class Viewer {
       this.lavaLight.position.set(0, v.r * 0.25, 0);
       this.volcano.add(this.lavaLight);
     }
-  }
-
-  private static puffTex?: THREE.Texture;
-  private static puff(): THREE.Texture {
-    if (Viewer.puffTex) return Viewer.puffTex;
-    const cv = document.createElement('canvas');
-    cv.width = cv.height = 64;
-    const g = cv.getContext('2d')!;
-    const grad = g.createRadialGradient(32, 32, 2, 32, 32, 31);
-    grad.addColorStop(0, 'rgba(255,255,255,0.9)');
-    grad.addColorStop(0.5, 'rgba(255,255,255,0.35)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 64, 64);
-    Viewer.puffTex = new THREE.CanvasTexture(cv);
-    return Viewer.puffTex;
   }
 
   /** Smoke rises, drifts downwind and spreads; each puff loops back to the crater. */
@@ -656,13 +766,32 @@ export class Viewer {
     this.sun.color.setHex(0xfff4e0).lerp(c(0xff9a55), dusk * 0.85);
     this.moon.intensity = 1.1 * (1 - day);
     this.hemi.intensity = 0.5 + 0.3 * day;
-    const sky = c(0x101a33).lerp(c(0x8fc0ee), day).lerp(c(0xf0a070), dusk * 0.45);
-    if (world.drought.active) sky.lerp(c(0xd9c9a0), 0.18 * day);
-    this.scene.background = sky;
-    (this.scene.fog as THREE.FogExp2).color.copy(sky);
-    (this.scene.fog as THREE.FogExp2).density = 0.55 / (size * 1.6);
-    (this.water!.material as THREE.MeshStandardMaterial).color.setHex(0x1f5f8f).lerp(c(0x12284a), 1 - day);
+    this.hemi.color.setHex(0x7088c0).lerp(c(0xbfd8ff), day);
+    // Sky: deep blue overhead, pale at the horizon, warm at dawn and dusk, near black at night.
+    const horizon = c(0x0b1226).lerp(c(0xa8cdee), day).lerp(c(0xf2a26a), dusk * 0.6);
+    const top = c(0x04070f).lerp(c(0x2f6fc4), day).lerp(c(0x6a5a9a), dusk * 0.25);
+    if (world.drought.active) horizon.lerp(c(0xd9c9a0), 0.22 * day);
+    this.scene.background = null;
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.color.copy(horizon);
+    fog.density = 0.5 / (size * 1.6);
+    const su = this.sky.uniforms;
+    su.uTop.value.copy(top);
+    su.uHorizon.value.copy(horizon);
+    su.uSunDir.value.copy(this.sun.position).normalize();
+    su.uMoonDir.value.copy(this.moon.position).normalize();
+    su.uSunCol.value.copy(this.sun.color);
+    su.uNight.value = 1 - day;
+    const wu = this.sea.uniforms;
+    wu.uSunDir.value.copy(day > 0.02 ? this.sun.position : this.moon.position).normalize();
+    wu.uSunCol.value.copy(day > 0.02 ? this.sun.color : c(0x9db4ff)).multiplyScalar(day > 0.02 ? 1 : 0.35);
+    wu.uSky.value.copy(horizon).lerp(top, 0.35);
+    wu.uLight.value = 0.16 + 0.84 * day;
+    wu.uFogColor.value.copy(horizon);
+    wu.uFogDensity.value = fog.density;
     (this.abyss!.material as THREE.MeshBasicMaterial).color.copy(COL.seabedDeep).multiplyScalar(0.35 + 0.65 * day);
+    if (this.clouds) this.clouds.material.color.copy(c(0x39435c).lerp(c(0xffffff), day).lerp(c(0xffc9a0), dusk * 0.5));
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   /** Move the camera to look at a cell and drop a marker on it. */
@@ -699,7 +828,11 @@ export class Viewer {
 
   private installPicking(): void {
     let down: { x: number; y: number; t: number } | null = null;
-    this.canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY, t: performance.now() }));
+    this.canvas.addEventListener('pointerdown', (e) => {
+      down = { x: e.clientX, y: e.clientY, t: performance.now() };
+      this.intro = undefined; // the visitor has taken the camera
+    });
+    this.canvas.addEventListener('wheel', () => (this.intro = undefined), { passive: true });
     this.canvas.addEventListener('pointerup', (e) => {
       if (!down || !this.world || !this.terrain) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
@@ -781,7 +914,20 @@ export class Viewer {
       }
       this.dirty = true;
     }
-    if (this.animating) {
+    if (this.intro) {
+      const it = this.intro;
+      it.t = Math.min(1, it.t + dt / 3.2);
+      const e = 1 - Math.pow(1 - it.t, 3);
+      this.camera.position.lerpVectors(it.from, it.to, e);
+      if (it.t >= 1) this.intro = undefined;
+      this.dirty = true;
+    }
+    if (this.animating && !document.hidden) {
+      this.time += dt;
+      this.sea.uniforms.uTime.value = this.time;
+      this.sky.uniforms.uTime.value = this.time;
+      if (this.ground) this.ground.uTime.value = this.time;
+      this.clouds?.update(dt);
       for (const set of this.rainSets) {
         const a = set.points.geometry.getAttribute('position') as THREE.BufferAttribute;
         const arr = a.array as Float32Array;
@@ -798,6 +944,8 @@ export class Viewer {
     if (this.controls.update()) this.dirty = true;
     if (!this.dirty || document.hidden) return;
     this.dirty = false;
+    this.sky.mesh.position.copy(this.camera.position);
+    this.sky.mesh.scale.setScalar(this.camera.far * 0.9);
     this.renderer.render(this.scene, this.camera);
   };
 
