@@ -19,7 +19,7 @@ A persistent, autonomous artificial world. It lives on GitHub, advances three ti
 
 ## How it runs: entirely on GitHub
 
-The workflow **Daily island** (`.github/workflows/island.yml`) runs three times a day (04:17, 12:17 and 20:17 UTC), and also on demand:
+The workflow **Daily island** (`.github/workflows/island.yml`) runs about three times a day, and also on demand. GitHub drops most scheduled slots on a quiet repository, so the workflow asks every 20 minutes and a quick `due` job lets the world advance once 7 hours have passed since the last run:
 
 1. Checks out the `world-data` branch, which holds the whole world as plain files: the checkpoint (`world.gns.gz`, plus `previous.gns.gz` for recovery), the chronicle, statistics, run log and one picture of the island per day.
 2. Simulates the world up to "now" — one world year per real day, so each run advances about a third of a year. The day's picture and statistics are updated by each run. Missed days are made up on the next run (up to three days per run).

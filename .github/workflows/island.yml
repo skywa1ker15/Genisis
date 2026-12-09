@@ -1,13 +1,16 @@
 name: Daily island
 
-# Advances the island once a day and publishes it to GitHub Pages.
+# Advances the island about three times a day and publishes it to GitHub Pages.
 # Everything happens on GitHub: the world is stored as files on the
 # `world-data` branch, and no outside service, API or AI is used.
 # The world clock is tied to real time, so a late or missed run is made up by
 # the next one, and a duplicate run finds nothing to do.
 on:
   schedule:
-    - cron: '17 4,12,20 * * *' # three times a day (UTC)
+    # GitHub drops most scheduled slots on a quiet repository (an hourly schedule here fired
+    # only two or three times a day), so ask often and let the `due` job decide: the world
+    # advances once at least 7 hours have passed since the last run, about three times a day.
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -29,7 +32,30 @@ env:
   D1_DATABASE_ID: bbd7681c-c034-4e29-a598-3ae92ae25416
 
 jobs:
+  # A few seconds: is a run due? Pushes and manual runs always are.
+  due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          run=true
+          if [ "$EVENT" = schedule ]; then
+            last=$(curl -fsSL "https://raw.githubusercontent.com/${REPO}/world-data/meta.json" | jq -r '.lastRunAt // 0' || echo 0)
+            hours=$(( ( $(date +%s) - ${last:-0} / 1000 ) / 3600 ))
+            echo "Last run ${hours} h ago."
+            [ "$hours" -lt 7 ] && run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   island:
+    needs: due
+    if: needs.due.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     environment:
