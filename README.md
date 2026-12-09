@@ -1,6 +1,6 @@
 # GENESIS
 
-A persistent, autonomous artificial world. It lives on GitHub, advances once a day whether or not anyone is watching, and can be visited from a phone as an installable app.
+A persistent, autonomous artificial world. It lives on GitHub, advances three times a day whether or not anyone is watching, and can be visited from a phone as an installable app.
 
 **Island (GitHub Pages):** https://skywa1ker15.github.io/Genisis/ · **Daily timeline:** https://skywa1ker15.github.io/Genisis/timeline.html
 
@@ -19,10 +19,10 @@ A persistent, autonomous artificial world. It lives on GitHub, advances once a d
 
 ## How it runs: entirely on GitHub
 
-The workflow **Daily island** (`.github/workflows/island.yml`) runs once a day (04:17 UTC), and also on demand:
+The workflow **Daily island** (`.github/workflows/island.yml`) runs three times a day (04:17, 12:17 and 20:17 UTC), and also on demand:
 
 1. Checks out the `world-data` branch, which holds the whole world as plain files: the checkpoint (`world.gns.gz`, plus `previous.gns.gz` for recovery), the chronicle, statistics, run log and one picture of the island per day.
-2. Simulates the world up to "now" — one world year per real day. Missed days are made up on the next run (up to three days per run).
+2. Simulates the world up to "now" — one world year per real day, so each run advances about a third of a year. The day's picture and statistics are updated by each run. Missed days are made up on the next run (up to three days per run).
 3. Draws today's top-down picture of the island (terrain, vegetation, water, fires, storms and every creature) as a PNG.
 4. Saves everything back to `world-data` as a single commit, so the branch never grows without bound.
 5. Builds the static app and publishes it, with the world data, to GitHub Pages.

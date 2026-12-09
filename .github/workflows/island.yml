@@ -7,7 +7,7 @@ name: Daily island
 # the next one, and a duplicate run finds nothing to do.
 on:
   schedule:
-    - cron: '17 4 * * *'
+    - cron: '17 4,12,20 * * *' # three times a day (UTC)
   workflow_dispatch:
   push:
     branches: [main]

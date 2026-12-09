@@ -808,7 +808,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       'p',
       {},
       STATIC
-        ? 'The world advances once a day on GitHub, at a rate of one world year per real day, whether or not anyone is watching. Nothing outside GitHub is involved.'
+        ? 'The world advances three times a day on GitHub, at a rate of one world year per real day, whether or not anyone is watching. Nothing outside GitHub is involved.'
         : 'The world advances in the cloud about once an hour, at a rate of one world year per real day, whether or not this app is open.',
     ),
   ];
@@ -827,7 +827,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       await api.logout().catch(() => {});
       location.reload();
     }, true);
-    if (STATIC) out.push(h('h3', {}, 'Recent daily runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'));
+    if (STATIC) out.push(h('h3', {}, 'Recent runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'));
     else out.push(h('h3', {}, 'Recent cloud runs'), runsBox, h('h3', {}, 'Account'), signOut);
     api
       .runs()
