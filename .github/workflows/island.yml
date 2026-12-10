@@ -7,9 +7,10 @@ name: Daily island
 # the next one, and a duplicate run finds nothing to do.
 on:
   schedule:
-    # GitHub drops most scheduled slots on a quiet repository (an hourly schedule here fired
-    # only two or three times a day), so ask often and let the `due` job decide: the world
-    # advances once at least 7 hours have passed since the last run, about three times a day.
+    # Backup only. GitHub drops scheduled slots on a quiet repository (this one never fired
+    # between 8 and 10 Dec 2026), so the `Island timer` workflow, started by the `next` job
+    # below, is what actually starts a run about every 7 hours. If a slot does fire, the `due`
+    # job skips it unless at least 7 hours have passed since the last run.
     - cron: '7,27,47 * * * *'
   workflow_dispatch:
   push:
@@ -119,3 +120,18 @@ jobs:
         run: sleep 45
       - if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
+
+  # Restart the 7-hour countdown after every run that did work, whether it passed or failed,
+  # so the island keeps going without relying on GitHub's schedule.
+  next:
+    needs: [due, island]
+    if: always() && needs.due.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh api -X POST "repos/${REPO}/actions/workflows/island-timer.yml/dispatches" -f ref=main
