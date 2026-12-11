@@ -1,0 +1,41 @@
+name: Island timer
+
+# GitHub's `schedule` trigger is best-effort and has never fired for Daily island on this
+# repository, so this workflow keeps time instead. Each completed Daily island run starts it;
+# it waits about 7 hours on a runner, then starts the next Daily island run, which starts the
+# timer again. A newer timer replaces a waiting one, so the countdown always starts from the
+# last island run, and there is never more than one.
+# Runners are free for public repositories; on a private repository this would use about
+# 21 runner-hours a day.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: island-timer
+  cancel-in-progress: true
+
+permissions:
+  actions: write
+
+jobs:
+  # A GitHub-hosted job may run for at most 6 hours, so the wait is split in two.
+  wait-1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 225
+    steps:
+      - run: sleep $((210 * 60))
+  wait-2:
+    needs: wait-1
+    runs-on: ubuntu-latest
+    timeout-minutes: 225
+    steps:
+      - run: sleep $((210 * 60))
+  start-island:
+    needs: wait-2
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh api -X POST "repos/${REPO}/actions/workflows/island.yml/dispatches" -f ref=main
