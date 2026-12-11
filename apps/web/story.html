@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0e13" />
+    <meta name="description" content="GENESIS — the island's story, told from its own records." />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <title>GENESIS · Chronicle</title>
+  </head>
+  <body class="st">
+    <header class="st-head">
+      <div class="brand">GENESIS</div>
+      <nav class="st-nav">
+        <a href="./">3D island</a>
+        <a href="timeline.html">Daily pictures</a>
+        <a class="on" href="story.html">Chronicle</a>
+      </nav>
+    </header>
+
+    <div class="st-filters" id="st-filters" role="group" aria-label="Which island"></div>
+
+    <main class="st-main">
+      <div class="st-col" id="st-chapters">
+        <p class="st-loading" id="st-loading">Reading the island's records…</p>
+      </div>
+      <aside class="st-moment" id="st-moment" aria-live="polite"></aside>
+    </main>
+
+    <div class="st-bar" id="st-bar" hidden>
+      <button id="st-play" class="icon-btn" aria-label="Replay the history">▶</button>
+      <input id="st-range" type="range" min="0" max="0" value="0" aria-label="Moment in the island's history" />
+      <div class="st-bar-date"><b id="st-bar-world">—</b><span id="st-bar-real"></span></div>
+    </div>
+    <div class="st-tip" id="st-tip" hidden></div>
+
+    <script type="module" src="/src/story.ts"></script>
+  </body>
+</html>

@@ -97,7 +97,10 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => req
 async function boot(): Promise<void> {
   // The offline shell is only built for the root-hosted app; the static GitHub Pages build refreshes daily and skips it.
   if (!STATIC && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
-  if (STATIC) $('timeline-link').hidden = false;
+  if (STATIC) {
+    $('timeline-link').hidden = false;
+    $('story-link').hidden = false;
+  }
   wireChrome();
   const params = new URLSearchParams(location.search);
   if (params.has('daylight')) daylight = true;
@@ -827,7 +830,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       await api.logout().catch(() => {});
       location.reload();
     }, true);
-    if (STATIC) out.push(h('h3', {}, 'Recent runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'));
+    if (STATIC) out.push(h('h3', {}, 'Recent runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'), h('a', { class: 'btn ghost', href: 'story.html' }, 'Read the chronicle'));
     else out.push(h('h3', {}, 'Recent cloud runs'), runsBox, h('h3', {}, 'Account'), signOut);
     api
       .runs()
