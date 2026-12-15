@@ -30,6 +30,8 @@ The workflow **Daily island** (`.github/workflows/island.yml`) runs about three 
 Nothing outside GitHub is used: no database, no API key, no AI. The site has two views:
 
 - **3D island** (`/`) — the full viewer: terrain, forests, weather, and creatures replaying the last stretch of the latest run.
+- **History** (`/history.html`) — every simulated day on record. The runner files a full record at the end of each world day (animals by kind, births and deaths by cause, plants, food chain, climate, resources, land and events) under `history/` on the `world-data` branch, one gzipped file per world year plus an index; records are only ever added. The page charts the trends, opens any recorded day in full and compares any two days.
+- **Chronicle** (`/story.html`) — the island's story in chapters, written by fixed rules from the same records.
 - **Timeline** (`/timeline.html`) — every day's picture with a timelapse, a before/after divider, a map of where plants grew or were lost, daily statistics and that day's notable events.
 
 Run the same thing locally:

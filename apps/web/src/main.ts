@@ -100,6 +100,7 @@ async function boot(): Promise<void> {
   if (STATIC) {
     $('timeline-link').hidden = false;
     $('story-link').hidden = false;
+    $('history-link').hidden = false;
   }
   wireChrome();
   const params = new URLSearchParams(location.search);
@@ -830,7 +831,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       await api.logout().catch(() => {});
       location.reload();
     }, true);
-    if (STATIC) out.push(h('h3', {}, 'Recent runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'), h('a', { class: 'btn ghost', href: 'story.html' }, 'Read the chronicle'));
+    if (STATIC) out.push(h('h3', {}, 'Recent runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'), h('a', { class: 'btn ghost', href: 'history.html' }, 'Explore the day-by-day history'), h('a', { class: 'btn ghost', href: 'story.html' }, 'Read the chronicle'));
     else out.push(h('h3', {}, 'Recent cloud runs'), runsBox, h('h3', {}, 'Account'), signOut);
     api
       .runs()

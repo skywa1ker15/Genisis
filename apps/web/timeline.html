@@ -8,18 +8,22 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <title>GENESIS · Timeline</title>
   </head>
-  <body class="tl">
-    <header class="tl-head">
-      <div class="brand">GENESIS</div>
-      <div class="tl-title">
+  <body class="page tl">
+    <header class="page-head">
+      <a class="brand" href="./">GENESIS</a>
+      <div class="page-title">
         <div id="tl-world-date" class="world-date">—</div>
         <div id="tl-sync" class="world-sub"></div>
       </div>
-      <a class="btn ghost tl-enter" href="story.html">Chronicle</a>
-      <a class="btn tl-enter" href="./">Enter the 3D island</a>
+      <nav class="page-nav" aria-label="Pages">
+        <a href="./">3D island</a>
+        <a class="on" href="timeline.html">Daily pictures</a>
+        <a href="history.html">History</a>
+        <a href="story.html">Chronicle</a>
+      </nav>
     </header>
 
-    <main class="tl-main">
+    <main class="page-main tl-main">
       <section class="tl-stage-wrap">
         <div class="seg tl-modes" role="group" aria-label="View">
           <button data-mode="day" class="on">Day</button>

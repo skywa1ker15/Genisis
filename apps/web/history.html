@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0e13" />
+    <meta name="description" content="GENESIS — every simulated day on record: populations, plants, climate and how they changed." />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <title>GENESIS · History</title>
+  </head>
+  <body class="page hi">
+    <header class="page-head">
+      <a class="brand" href="./">GENESIS</a>
+      <div class="page-title">
+        <div id="hi-world-date" class="world-date">—</div>
+        <div id="hi-sync" class="world-sub"></div>
+      </div>
+      <nav class="page-nav" aria-label="Pages">
+        <a href="./">3D island</a>
+        <a href="timeline.html">Daily pictures</a>
+        <a class="on" href="history.html">History</a>
+        <a href="story.html">Chronicle</a>
+      </nav>
+    </header>
+
+    <div class="page-bar">
+      <div class="seg" id="hi-views" role="tablist" aria-label="History views">
+        <button role="tab" data-view="overview" class="on">Trends</button>
+        <button role="tab" data-view="day">Day by day</button>
+        <button role="tab" data-view="compare">Compare two days</button>
+      </div>
+      <div class="chips" id="hi-eras" role="group" aria-label="Which island"></div>
+    </div>
+
+    <main class="page-main" id="hi-main">
+      <p class="page-loading" id="hi-loading">Reading the island's daily records…</p>
+    </main>
+    <div class="toast" id="hi-toast" hidden role="status"></div>
+
+    <script type="module" src="/src/history.ts"></script>
+  </body>
+</html>

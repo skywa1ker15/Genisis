@@ -21,7 +21,9 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   DEATH_NAMES,
   ReplayRecorder,
+  TICKS_PER_DAY,
   TICKS_PER_REAL_HOUR,
+  captureDay,
   computeStats,
   createWorld,
   decodeSnapshot,
@@ -34,9 +36,13 @@ import {
   type World,
   type WorldEvent,
   seedLife,
+  newCensus,
+  type Census,
+  type DayRecord,
 } from '@genesis/engine';
 import { renderPng } from './render.ts';
 import { WorldStore } from './store.ts';
+import { HistoryStore, addCensus, recordsFromRuns } from './history.ts';
 import type { SqlExecutor } from './sql.ts';
 
 const HOUR = 3_600_000;
@@ -212,8 +218,7 @@ export function thinDays(days: DayRow[], keepAll = KEEP_ALL_DAYS): string[] {
   return removed;
 }
 
-function statsWithCensus(world: World): { stats: ReturnType<typeof computeStats>; births: number; deaths: number; mutations: number; hybrids: number; data: unknown } {
-  const census = drainCensus(world);
+function statsWithCensus(world: World, census: Census): { stats: ReturnType<typeof computeStats>; births: number; deaths: number; mutations: number; hybrids: number; data: unknown } {
   const births: Record<string, number> = {};
   const deaths: Record<string, Record<string, number>> = {};
   let nb = 0;
@@ -298,6 +303,23 @@ export function runDaily(opts: DailyOptions): DailyResult {
   let recorder: ReplayRecorder | null = null;
   const newEvents: EventRow[] = [];
 
+  // ---- The permanent day-by-day history ----
+  const history = new HistoryStore(store.p('history'));
+  if (meta && !history.exists()) {
+    // First run with daily tracking: keep what the earlier per-run snapshots can tell.
+    for (const [era, records] of recordsFromRuns(store.stats() as never, store.events(), meta.era ?? 1)) {
+      // The first island was 512 cells across; the current one says so itself.
+      history.append(era, records, now, era === (meta.era ?? 1) ? meta.size : era === 1 ? 512 : undefined);
+    }
+    log('Built the day-by-day history from the earlier run snapshots.');
+  }
+  /** Births and deaths of the whole run (for the run's own statistics) and of the day in progress. */
+  const runCensus = newCensus();
+  let dayCensus = newCensus();
+  let dayEvents: { type: string; title: string; significance: number }[] = [];
+  const dayRecords: DayRecord[] = [];
+  let firstDayPartial = false;
+
   if (meta && (meta.era ?? 1) < CURRENT_ERA) {
     // ---- A new era: archive the old island and raise a new one, keeping the history ----
     const from = meta.era ?? 1;
@@ -345,11 +367,29 @@ export function runDaily(opts: DailyOptions): DailyResult {
     }
     const budget = opts.wallBudgetMs ?? 25 * 60_000;
     recorder = new ReplayRecorder();
+    const era = meta.era ?? 1;
+    const carried = history.takePending(era, world.tick);
+    if (carried) {
+      dayCensus = carried.census;
+      dayEvents = carried.events;
+    } else firstDayPartial = world.tick % TICKS_PER_DAY !== 0;
     const t0 = performance.now();
     while (ticks < due) {
-      const slice = Math.min(120, due - ticks);
+      // Stop exactly at each day's end so the day can be recorded as it closes.
+      const slice = Math.min(120, due - ticks, TICKS_PER_DAY - (world.tick % TICKS_PER_DAY));
       step(world, slice, recorder.capture);
       ticks += slice;
+      if (world.tick % TICKS_PER_DAY === 0) {
+        const c = drainCensus(world);
+        addCensus(runCensus, c);
+        addCensus(dayCensus, c);
+        const since = world.tick - TICKS_PER_DAY;
+        const record = captureDay(world, dayCensus, [...dayEvents, ...world.events.filter((e) => e.tick > since)], meta.genesisAt);
+        if (firstDayPartial && dayRecords.length === 0) record.partial = true;
+        dayRecords.push(record);
+        dayCensus = newCensus();
+        dayEvents = [];
+      }
       if (performance.now() - t0 > budget) {
         log(`Wall-time budget reached after ${ticks} of ${due} ticks; the rest will be made up next run.`);
         break;
@@ -361,8 +401,16 @@ export function runDaily(opts: DailyOptions): DailyResult {
 
   // ---- Persist ------------------------------------------------------------
   meta.version++;
+  {
+    // Whatever happened since the last day closed belongs to the day still in progress.
+    const c = drainCensus(world);
+    addCensus(runCensus, c);
+    addCensus(dayCensus, c);
+    const dayStart = world.tick - (world.tick % TICKS_PER_DAY);
+    dayEvents.push(...world.events.filter((e) => e.tick > dayStart).map((e) => ({ type: e.type, title: e.title, significance: e.significance })));
+  }
   newEvents.push(...toRows(drainEvents(world), meta));
-  const { stats, births, deaths, mutations, hybrids, data } = statsWithCensus(world);
+  const { stats, births, deaths, mutations, hybrids, data } = statsWithCensus(world, runCensus);
   const gz = store.saveWorld(world, status !== 'genesis');
   if (recorder && recorder.length > 0) {
     writeAtomic(store.p('replay.bin.gz'), gzipSync(recorder.encode(), { level: 9 }));
@@ -408,13 +456,16 @@ export function runDaily(opts: DailyOptions): DailyResult {
   for (const f of thinDays(days)) rmSync(store.p(f), { force: true });
   store.write('days.json', days);
 
+  const added = history.append(meta.era ?? 1, dayRecords, now, meta.size);
+  history.savePending(meta.era ?? 1, world.tick, dayCensus, dayEvents);
+
   meta.simTick = world.tick;
   meta.lastRunAt = now;
   runs.push({ startedAt: now, finishedAt: Date.now(), status, trigger: opts.trigger ?? 'manual', version: meta.version, ticks, simMs, missedRuns, note: null });
   store.write('runs.json', runs.slice(-60));
   // meta.json last: it is what marks the run as complete.
   store.write('meta.json', meta);
-  log(`Saved version ${meta.version}: ${ticks} ticks in ${simMs} ms, ${newEvents.length} event(s), ${gz.byteLength} bytes.`);
+  log(`Saved version ${meta.version}: ${ticks} ticks in ${simMs} ms, ${newEvents.length} event(s), ${added} day record(s), ${gz.byteLength} bytes.`);
   return { status, version: meta.version, simTick: world.tick, ticks, simMs, population: world.life.alive, missedRuns };
 }
 
@@ -454,6 +505,11 @@ export function writeSite(stateDir: string, site: string): void {
   writeFileSync(join(site, 'runs.json'), JSON.stringify(store.runs().reverse()));
   writeFileSync(join(site, 'days.json'), JSON.stringify(store.days()));
   for (const f of readdirSync(join(stateDir, 'days'))) if (f.endsWith('.png')) copyFileSync(join(stateDir, 'days', f), join(site, 'days', f));
+  // The day-by-day history, as it is kept.
+  if (existsSync(store.p('history/index.json'))) {
+    mkdirSync(join(site, 'history'), { recursive: true });
+    for (const f of readdirSync(store.p('history'))) if (f === 'index.json' || f.endsWith('.json.gz')) copyFileSync(join(stateDir, 'history', f), join(site, 'history', f));
+  }
 }
 
 // ------------------------------------------------------- one-off import ---

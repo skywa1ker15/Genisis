@@ -4,7 +4,9 @@
  * changed. Reads only static files published next to the app.
  */
 import './style.css';
+import './pages.css';
 import './timeline.css';
+import { restoreScroll, watchWorld } from './live.ts';
 
 interface Day {
   date: string;
@@ -334,6 +336,8 @@ async function boot(): Promise<void> {
     $('tl-world-date').textContent = last ? last.worldDate : 'The world has not begun yet';
     $('tl-sync').textContent = head ? `Last synced ${ago(head.lastRunAt)} · ${days.length} day${days.length === 1 ? '' : 's'} recorded` : '';
     go(frames.length - 1);
+    restoreScroll();
+    watchWorld(DATA);
     if (!frames.length) {
       $('tl-empty').hidden = false;
       renderSide();

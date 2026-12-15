@@ -8,21 +8,22 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <title>GENESIS · Chronicle</title>
   </head>
-  <body class="st">
-    <header class="st-head">
-      <div class="brand">GENESIS</div>
-      <nav class="st-nav">
+  <body class="page st">
+    <header class="page-head">
+      <a class="brand" href="./">GENESIS</a>
+      <nav class="page-nav" aria-label="Pages">
         <a href="./">3D island</a>
         <a href="timeline.html">Daily pictures</a>
+        <a href="history.html">History</a>
         <a class="on" href="story.html">Chronicle</a>
       </nav>
     </header>
 
-    <div class="st-filters" id="st-filters" role="group" aria-label="Which island"></div>
+    <div class="page-bar"><div class="chips" id="st-filters" role="group" aria-label="Which island"></div></div>
 
-    <main class="st-main">
+    <main class="page-main st-main">
       <div class="st-col" id="st-chapters">
-        <p class="st-loading" id="st-loading">Reading the island's records…</p>
+        <p class="page-loading" id="st-loading">Reading the island's records…</p>
       </div>
       <aside class="st-moment" id="st-moment" aria-live="polite"></aside>
     </main>

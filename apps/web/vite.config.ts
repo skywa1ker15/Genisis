@@ -47,6 +47,7 @@ export default defineConfig({
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         timeline: fileURLToPath(new URL('./timeline.html', import.meta.url)),
         story: fileURLToPath(new URL('./story.html', import.meta.url)),
+        history: fileURLToPath(new URL('./history.html', import.meta.url)),
       },
     },
   },

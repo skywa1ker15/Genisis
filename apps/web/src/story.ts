@@ -7,8 +7,11 @@
  * All charts share one moment in time: hover or scrub one and the rest follow.
  */
 import './style.css';
+import './pages.css';
 import './story.css';
+import { restoreScroll, watchWorld } from './live.ts';
 import { GENE_NAMES, Gene, formatWorldDate } from '@genesis/engine';
+import { HUES, OTHER, el, timeChart, type ChartSpec, type Kid, type Pin, type Series } from './charts.ts';
 
 // ------------------------------------------------------------------ data ---
 interface SpeciesRow {
@@ -69,27 +72,10 @@ interface Row extends StatFile {
 
 const DATA = `${import.meta.env.BASE_URL}data/`;
 const TICKS_PER_DAY = 144;
-const SURFACE = '#10161e';
-/** Categorical colours, assigned in this fixed order (validated for the dark surface). */
-const HUES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
-const OTHER = '#6b7785';
 const CAUSES = ['starvation', 'thirst', 'predation', 'old age', 'exposure', 'fire', 'disease'];
 const ICONS: Record<string, string> = { speciation: '🧬', evolution: '🧬', hybrid: '⨯', extinction: '✝', eruption: '🌋', volcano_rumble: '〰', new_era: '✦', genesis: '✦', life_begins: '🌱', wildfire: '🔥', storm: '🌀', drought_start: '☀', drought_end: '🌧', population_boom: '▲', population_decline: '▼' };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-type Kid = Node | string | null | undefined | false;
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...kids: Kid[]): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  for (const k of kids) if (k) e.append(k);
-  return e;
-}
-const SVG = 'http://www.w3.org/2000/svg';
-function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
-  const e = document.createElementNS(SVG, tag);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
-  return e;
-}
 /** Text with **bold** spans, built without ever parsing data as HTML. */
 function rich(text: string, cls = ''): HTMLParagraphElement {
   const p = el('p', cls);
@@ -138,236 +124,30 @@ let events: EventFile[] = [];
 let dayFiles: DayFile[] = [];
 let cursor = 0;
 const followers: ((i: number) => void)[] = [];
-const tip = $('st-tip');
 
 function setCursor(i: number): void {
   cursor = Math.max(0, Math.min(rows.length - 1, i));
   for (const f of followers) f(cursor);
 }
-function showTip(x: number, y: number, build: (box: HTMLElement) => void): void {
-  tip.replaceChildren();
-  build(tip);
-  tip.hidden = false;
-  const w = tip.offsetWidth;
-  const h = tip.offsetHeight;
-  tip.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, x + 16))}px`;
-  tip.style.top = `${Math.max(8, Math.min(window.innerHeight - h - 8, y - h - 12))}px`;
-}
-const hideTip = () => (tip.hidden = true);
 
 // ----------------------------------------------------------------- charts ---
-interface Series {
-  name: string;
-  color: string;
-  values: number[];
-}
-interface Pin {
-  time: number;
-  icon: string;
-  title: string;
-}
-interface ChartSpec {
-  kind: 'lines' | 'stack' | 'bars';
-  series: Series[];
-  fmt: (n: number) => string;
-  height?: number;
-  /** Runs of rows to shade (e.g. droughts), as [first, last] row indexes. */
-  bands?: [number, number][];
-  bandLabel?: string;
-  pins?: Pin[];
-  /** Let the reader pick one series out by tapping its legend entry. */
-  focusable?: boolean;
-  zeroBased?: boolean;
-  /** The series are shares that always add up to one. */
-  whole?: boolean;
-}
-
-/** A time chart over the saved moments, with legend, crosshair, tooltip and a data table. */
-function chart(spec: ChartSpec): HTMLElement {
-  const wrap = el('div', 'st-chart');
-  const legend = el('div', 'st-legend');
-  const plot = el('div', 'st-plot');
-  wrap.append(legend, plot);
-  let focus = -1;
-  const H = spec.height ?? 240;
-  const t0 = rows[0].realTime;
-  const t1 = Math.max(t0 + 1, rows[rows.length - 1].realTime);
-  const stacked = spec.kind !== 'lines';
-  const totals = rows.map((_, i) => spec.series.reduce((a, s) => a + s.values[i], 0));
-  const hi = Math.max(1e-9, ...(stacked ? totals : spec.series.flatMap((s) => s.values)));
-  const loRaw = stacked || spec.zeroBased !== false ? 0 : Math.min(...spec.series.flatMap((s) => s.values));
-  const pad = spec.whole ? 0 : (hi - loRaw) * 0.08 || 1;
-  const lo = loRaw === 0 ? 0 : loRaw - pad;
-  const top = spec.whole ? 1 : hi + pad;
-  let cross: SVGLineElement | null = null;
-  let dots: SVGCircleElement[] = [];
-  let xOf: (t: number) => number = () => 0;
-  let yOf: (v: number) => number = () => 0;
-
-  const drawLegend = () => {
-    legend.replaceChildren();
-    if (spec.series.length < 2) return;
-    spec.series.forEach((s, k) => {
-      const sw = el('i', spec.kind === 'lines' ? 'line' : 'box');
-      sw.style.background = s.color;
-      const b = el(spec.focusable ? 'button' : 'span', `st-key${focus >= 0 && focus !== k ? ' dim' : ''}`, sw, s.name);
-      if (spec.focusable) {
-        (b as HTMLButtonElement).title = 'Show only this one';
-        b.addEventListener('click', () => {
-          focus = focus === k ? -1 : k;
-          drawLegend();
-          draw();
-        });
-      }
-      legend.append(b);
-    });
-  };
-
-  const draw = () => {
-    if (!plot.isConnected) return; // an earlier era's chart, already replaced
-    const W = Math.max(280, plot.clientWidth);
-    const m = { l: 46, r: spec.kind === 'lines' && spec.series.length <= 4 && spec.series.length > 1 ? 14 : 14, t: spec.pins?.length ? 26 : 10, b: 24 };
-    const iw = W - m.l - m.r;
-    const ih = H - m.t - m.b;
-    xOf = (t) => m.l + ((t - t0) / (t1 - t0)) * iw;
-    yOf = (v) => m.t + ih - ((v - lo) / (top - lo)) * ih;
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img' });
-    // Gridlines and value axis.
-    for (let k = 0; k <= 3; k++) {
-      const v = lo + ((top - lo) * k) / 3;
-      const y = yOf(v);
-      root.append(svg('line', { x1: m.l, x2: W - m.r, y1: y, y2: y, class: k === 0 ? 'axis' : 'grid' }));
-      const t = svg('text', { x: m.l - 8, y: y + 4, class: 'tick', 'text-anchor': 'end' });
-      t.textContent = spec.fmt(v);
-      root.append(t);
-    }
-    // Time axis: a label at each real day.
-    const day = 86_400_000;
-    const stepDays = Math.max(1, Math.ceil((t1 - t0) / day / Math.max(2, Math.floor(iw / 70))));
-    for (let t = Math.ceil(t0 / day) * day; t <= t1; t += day * stepDays) {
-      const x = xOf(t);
-      const lab = svg('text', { x, y: H - 6, class: 'tick', 'text-anchor': 'middle' });
-      lab.textContent = realDate(t);
-      root.append(svg('line', { x1: x, x2: x, y1: m.t + ih, y2: m.t + ih + 4, class: 'axis' }), lab);
-    }
-    // Shaded spans.
-    for (const [a, b] of spec.bands ?? []) {
-      const x0 = xOf(rows[a].realTime);
-      const x1 = xOf(rows[b].realTime);
-      root.append(svg('rect', { x: x0, y: m.t, width: Math.max(3, x1 - x0), height: ih, class: 'band' }));
-    }
-    const shown = (k: number) => (focus < 0 || focus === k ? 1 : 0.16);
-    if (spec.kind === 'stack') {
-      const base = rows.map(() => 0);
-      spec.series.forEach((s, k) => {
-        const up = rows.map((r, i) => `${xOf(r.realTime).toFixed(1)},${yOf(base[i] + s.values[i]).toFixed(1)}`);
-        const down = rows.map((r, i) => `${xOf(r.realTime).toFixed(1)},${yOf(base[i]).toFixed(1)}`).reverse();
-        root.append(svg('polygon', { points: [...up, ...down].join(' '), fill: s.color, stroke: SURFACE, 'stroke-width': 1.5, 'stroke-linejoin': 'round', opacity: shown(k) }));
-        s.values.forEach((v, i) => (base[i] += v));
-      });
-    } else if (spec.kind === 'bars') {
-      const gaps = rows.slice(1).map((r, i) => xOf(r.realTime) - xOf(rows[i].realTime));
-      const bw = Math.max(4, Math.min(26, (gaps.length ? Math.min(...gaps) : 26) - 2));
-      rows.forEach((r, i) => {
-        let acc = 0;
-        spec.series.forEach((s, k) => {
-          const v = s.values[i];
-          if (v <= 0) return;
-          const y1 = yOf(acc + v);
-          const hgt = Math.max(0, yOf(acc) - y1 - 2);
-          if (hgt > 0) root.append(svg('rect', { x: xOf(r.realTime) - bw / 2, y: y1 + 1, width: bw, height: hgt, rx: Math.min(3, hgt / 2), fill: s.color, opacity: shown(k) }));
-          acc += v;
-        });
-      });
-    } else {
-      spec.series.forEach((s, k) => {
-        const d = rows.map((r, i) => `${i ? 'L' : 'M'}${xOf(r.realTime).toFixed(1)},${yOf(s.values[i]).toFixed(1)}`).join(' ');
-        root.append(svg('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', opacity: shown(k), class: 'draw' }));
-      });
-    }
-    // Event pins along the top.
-    for (const p of spec.pins ?? []) {
-      if (p.time < t0 || p.time > t1) continue;
-      const x = xOf(p.time);
-      root.append(svg('line', { x1: x, x2: x, y1: 20, y2: m.t + ih, class: 'pinline' }));
-      const g = svg('text', { x, y: 15, class: 'pin', 'text-anchor': 'middle' });
-      g.textContent = p.icon;
-      const title = svg('title');
-      title.textContent = p.title;
-      g.append(title);
-      root.append(g);
-    }
-    cross = svg('line', { y1: m.t, y2: m.t + ih, class: 'cross' });
-    root.append(cross);
-    dots = spec.kind === 'lines' ? spec.series.map((s) => svg('circle', { r: 4.5, fill: s.color, stroke: SURFACE, 'stroke-width': 2 })) : [];
-    root.append(...dots);
-    plot.replaceChildren(root);
-    place(cursor);
-  };
-
-  const place = (i: number) => {
-    if (!cross) return;
-    const x = xOf(rows[i].realTime);
-    cross.setAttribute('x1', String(x));
-    cross.setAttribute('x2', String(x));
-    dots.forEach((d, k) => {
-      d.setAttribute('cx', String(x));
-      d.setAttribute('cy', String(yOf(spec.series[k].values[i])));
-    });
-  };
-  followers.push(place);
-
-  const nearest = (clientX: number) => {
-    const box = plot.getBoundingClientRect();
-    const x = clientX - box.left;
-    let best = 0;
-    let bd = Infinity;
-    rows.forEach((r, i) => {
-      const d = Math.abs(xOf(r.realTime) - x);
-      if (d < bd) {
-        bd = d;
-        best = i;
-      }
-    });
-    return best;
-  };
-  plot.addEventListener('pointermove', (e) => {
-    const i = nearest(e.clientX);
-    if (i !== cursor) setCursor(i);
-    showTip(e.clientX, e.clientY, (box) => {
-      box.append(el('div', 'st-tip-head', worldShort(rows[i].simTick)), el('div', 'st-tip-sub', new Date(rows[i].realTime).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })));
-      const order = spec.series.map((s, k) => ({ s, k })).filter((o) => o.s.values[i] > 0 || spec.kind === 'lines');
-      if (stacked) order.reverse();
-      for (const { s } of order.slice(0, 10)) {
-        const key = el('i', '');
-        key.style.background = s.color;
-        box.append(el('div', 'st-tip-row', key, el('b', '', spec.fmt(s.values[i])), el('span', '', s.name)));
-      }
-      if (stacked && spec.series.length > 1) box.append(el('div', 'st-tip-row total', el('i', ''), el('b', '', spec.fmt(totals[i])), el('span', '', 'in all')));
-    });
+type StorySpec = Omit<ChartSpec, 'x' | 'ticks' | 'head' | 'rowLabel' | 'onHover'>;
+/** A time chart over the saved moments, tied to the shared cursor. */
+function chart(spec: StorySpec): HTMLElement {
+  const day = 86_400_000;
+  const ticks: { x: number; label: string }[] = [];
+  for (let t = Math.ceil(rows[0].realTime / day) * day; t <= rows[rows.length - 1].realTime; t += day) ticks.push({ x: t, label: realDate(t) });
+  const data = rows;
+  const c = timeChart({
+    ...spec,
+    x: data.map((r) => r.realTime),
+    ticks,
+    head: (i) => [worldShort(data[i].simTick), new Date(data[i].realTime).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })],
+    rowLabel: (i) => worldShort(data[i].simTick),
+    onHover: (i) => i !== cursor && setCursor(i),
   });
-  plot.addEventListener('pointerleave', hideTip);
-
-  // The same figures as a table, for anyone who would rather read than hover.
-  const details = el('details', 'st-table');
-  details.append(el('summary', '', 'Show the figures'));
-  details.addEventListener(
-    'toggle',
-    () => {
-      if (details.querySelector('table')) return;
-      const table = el('table');
-      const head = el('tr', '', el('th', '', 'World date'), ...spec.series.map((s) => el('th', '', s.name)));
-      table.append(head);
-      rows.forEach((r, i) => table.append(el('tr', '', el('td', '', worldShort(r.simTick)), ...spec.series.map((s) => el('td', '', spec.fmt(s.values[i]))))));
-      details.append(el('div', 'st-table-scroll', table));
-    },
-    { once: false },
-  );
-  wrap.append(details);
-
-  drawLegend();
-  new ResizeObserver(() => draw()).observe(plot);
-  return wrap;
+  followers.push(c.mark);
+  return c.el;
 }
 
 // -------------------------------------------------------------- narrative ---
@@ -414,7 +194,7 @@ function kinds(): Kind[] {
 const popOf = (r: Row, id: number) => r.species.find((s) => s.id === id)?.population ?? 0;
 
 function chapter(n: number, title: string, ...body: Kid[]): HTMLElement {
-  const s = el('section', 'st-chapter', el('div', 'st-eyebrow', `Chapter ${n}`), el('h2', '', title), ...body);
+  const s = el('section', 'st-chapter', el('div', 'eyebrow', `Chapter ${n}`), el('h2', '', title), ...body);
   return s;
 }
 
@@ -423,7 +203,7 @@ function build(): void {
   followers.length = 0;
   host.replaceChildren();
   if (rows.length < 2) {
-    host.append(el('p', 'st-loading', 'This island has only just begun. Its story appears once it has a few saved moments.'));
+    host.append(el('p', 'page-loading', 'This island has only just begun. Its story appears once it has a few saved moments.'));
     $('st-moment').replaceChildren();
     $('st-bar').hidden = true;
     return;
@@ -436,7 +216,7 @@ function build(): void {
   const era = last.era;
   const pins: Pin[] = events
     .filter((e) => e.realTime >= first.realTime && e.realTime <= last.realTime && ['extinction', 'speciation', 'evolution', 'hybrid', 'eruption', 'new_era'].includes(e.type))
-    .map((e) => ({ time: e.realTime, icon: ICONS[e.type] ?? '•', title: e.title }));
+    .map((e) => ({ x: e.realTime, icon: ICONS[e.type] ?? '•', title: e.title }));
 
   // ---- Opening ----
   const peak = rows.reduce((a, r) => (r.pop > a.pop ? r : a), first);
@@ -445,7 +225,7 @@ function build(): void {
   const hero = el(
     'section',
     'st-hero',
-    el('div', 'st-eyebrow', `Era ${era} · ${worldShort(last.simTick)}`),
+    el('div', 'eyebrow', `Era ${era} · ${worldShort(last.simTick)}`),
     el('h1', '', headline(last, peak, alive.length, gone.length)),
     rich(
       `In **${one(worldYears)} world years** (${Math.max(1, Math.round((last.realTime - first.realTime) / 86_400_000))} real days) the island has gone from **${int(first.pop)}** creatures to **${int(last.pop)}**, ` +
@@ -456,13 +236,13 @@ function build(): void {
     ),
     el(
       'div',
-      'st-tiles',
+      'tiles',
       tile('Creatures', int(last.pop), last.pop - rows[rows.length - 2].pop, int),
       tile('Kinds alive', String(alive.length), null, int),
       tile('Plant cover', pct(last.data.vegCover), last.data.vegCover - first.data.vegCover, (n) => `${(n * 100).toFixed(1)} points`, 'since the start'),
       tile('Generations', int(Math.max(0, ...last.species.map((s) => s.maxGeneration))), null, int),
     ),
-    el('p', 'st-note', 'Written from the simulation’s own records. Move across any chart, or press play below, and every chart and the picture follow the same moment.'),
+    el('p', 'note', 'Written from the simulation’s own records. Move across any chart, or press play below, and every chart and the picture follow the same moment.'),
   );
   host.append(hero);
 
@@ -491,7 +271,7 @@ function build(): void {
           (risers.length > 1 && risers[risers.length - 1].to < risers[risers.length - 1].from ? `The **${risers[risers.length - 1].k.name}** have lost the most ground, from ${int(risers[risers.length - 1].from)} to ${int(risers[risers.length - 1].to)}.` : ''),
       ),
       chart({ kind: 'stack', series: popSeries, fmt: int, pins, focusable: true, height: 280 }),
-      el('p', 'st-hint', 'Tap a name to pick that kind out. Marks along the top are extinctions, new kinds and eruptions.'),
+      el('p', 'note', 'Tap a name to pick that kind out. Marks along the top are extinctions, new kinds and eruptions.'),
     ),
   );
 
@@ -569,11 +349,11 @@ function build(): void {
       chart({ kind: 'stack', series: biomeSeries, fmt: pct, focusable: true, height: 260, whole: true, pins: pins.filter((p) => p.icon === ICONS.eruption) }),
       el(
         'div',
-        'st-pair',
+        'pair',
         el('div', '', el('h3', '', 'Plant cover'), chart({ kind: 'lines', series: [{ name: 'Plant cover', color: HUES[5], values: rows.map((r) => r.data.vegCover) }], fmt: pct, height: 170, zeroBased: false, bands })),
         el('div', '', el('h3', '', 'Mean land temperature'), chart({ kind: 'lines', series: [{ name: 'Mean temperature', color: HUES[1], values: temps }], fmt: (n) => `${n.toFixed(1)}°`, height: 170, zeroBased: false, bands })),
       ),
-      bands.length ? el('p', 'st-hint', 'Shaded spans are droughts.') : null,
+      bands.length ? el('p', 'note', 'Shaded spans are droughts.') : null,
     ),
   );
 
@@ -589,9 +369,9 @@ function build(): void {
     .sort((a, b) => a.realTime - b.realTime)
     .slice(-14);
   if (turning.length) {
-    const cards = el('ol', 'st-turns');
+    const cards = el('ol', 'turns');
     for (const e of turning) {
-      const b = el('button', 'st-turn', el('span', 'st-turn-icon', ICONS[e.type] ?? '•'), el('span', 'st-turn-body', el('b', '', e.title), el('small', '', `${worldShort(e.simTick)} · ${realDate(e.realTime)}`)));
+      const b = el('button', 'turn', el('span', 'turn-icon', ICONS[e.type] ?? '•'), el('span', 'turn-body', el('b', '', e.title), el('small', '', `${worldShort(e.simTick)} · ${realDate(e.realTime)}`)));
       b.addEventListener('click', () => {
         let best = 0;
         rows.forEach((r, i) => {
@@ -629,8 +409,8 @@ function headline(last: Row, peak: Row, alive: number, gone: number): string {
 }
 
 function tile(label: string, value: string, delta: number | null, fmt: (n: number) => string, since = 'since the last visit'): HTMLElement {
-  const t = el('div', 'st-tile', el('div', 'k', label), el('div', 'v', value));
-  if (delta !== null && Math.abs(delta) > 1e-9) t.append(el('div', `d ${delta > 0 ? 'up' : 'down'}`, `${delta > 0 ? '▲' : '▼'} ${fmt(Math.abs(delta))} ${since}`));
+  const t = el('div', 'tile', el('div', 'k', label), el('div', 'v', value));
+  if (delta !== null && Math.abs(delta) > 1e-9) t.append(el('div', 'd', `${delta > 0 ? '▲' : '▼'} ${fmt(Math.abs(delta))} ${since}`));
   return t;
 }
 
@@ -780,7 +560,7 @@ function momentPanel(all: Kind[]): void {
   const tiles = el('div', 'st-mini');
   const kindsBox = el('div', 'st-kinds');
   const news = el('ul', 'st-news');
-  host.replaceChildren(el('div', 'st-eyebrow', 'At this moment'), img, when, tiles, kindsBox, el('h4', '', 'Just before'), news);
+  host.replaceChildren(el('div', 'eyebrow', 'At this moment'), img, when, tiles, kindsBox, el('h4', '', 'Just before'), news);
   followers.push((i) => {
     const r = rows[i];
     const date = new Date(r.realTime).toISOString().slice(0, 10);
@@ -849,6 +629,8 @@ async function start(): Promise<void> {
     build();
   };
   choose(era);
+  restoreScroll();
+  watchWorld(DATA);
 
   const range = $<HTMLInputElement>('st-range');
   const play = $('st-play');
