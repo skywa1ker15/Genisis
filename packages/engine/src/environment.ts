@@ -7,7 +7,7 @@
  * checkpoint is indistinguishable from never having stopped.
  */
 import { DAYS_PER_YEAR, TICKS_PER_DAY, worldDate } from './core.ts';
-import { Water } from './worldgen.ts';
+import { SHALLOW_DEPTH, Water, type StaticWorld } from './worldgen.ts';
 import { capacity, tempSuit, type World } from './world.ts';
 import { regionName } from './describe.ts';
 
@@ -197,6 +197,50 @@ function stepFires(world: World, tOffset: number): void {
   }
 }
 
+const lakeBedsOf = new WeakMap<StaticWorld, Uint32Array>();
+/** Lake cells shallow enough for water plants (indices); worked out once per terrain. */
+export function lakeBeds(stat: StaticWorld): Uint32Array {
+  let beds = lakeBedsOf.get(stat);
+  if (!beds) {
+    const cells: number[] = [];
+    for (let i = 0; i < stat.water.length; i++) if (stat.water[i] === Water.Lake && stat.waterLevel[i] - stat.height[i] < SHALLOW_DEPTH) cells.push(i);
+    lakeBedsOf.set(stat, (beds = Uint32Array.from(cells)));
+  }
+  return beds;
+}
+
+/**
+ * Kelp and seagrass in the shallow sea, pondweed in the lakes: quick-growing, fed by the season's light and
+ * warmth. Spores drift everywhere, so a bare bed is always settled in time, and sooner beside a living one.
+ */
+function growWaterPlants(world: World, beds: Uint32Array, tOffset: number): void {
+  const { stat, vegetation, rng, size } = world;
+  const { baseTemp, water } = stat;
+  for (let k = 0; k < beds.length; k++) {
+    const i = beds[k];
+    const kind = water[i];
+    const v = vegetation[i];
+    // Water is slow to warm and cool, and its plants do well in colder water than land plants.
+    const t = baseTemp[i] + tOffset * 0.5;
+    const suit = t < 12 ? tempSuit(t + 6) : tempSuit(t);
+    if (v < 3) {
+      const x = i % size;
+      const near =
+        (x > 0 && water[i - 1] === kind && vegetation[i - 1] >= 40) ||
+        (x < size - 1 && water[i + 1] === kind && vegetation[i + 1] >= 40) ||
+        (i >= size && water[i - size] === kind && vegetation[i - size] >= 40) ||
+        (i < size * (size - 1) && water[i + size] === kind && vegetation[i + size] >= 40);
+      if (rng.next() < (near ? 0.12 : 0.015) * suit) vegetation[i] = 4;
+      continue;
+    }
+    const cap = capacity(stat, i, 255, 0);
+    const nv = v < cap ? v + 0.12 * suit * v * (1 - v / cap) : v - (v - cap) * 0.05;
+    let f = Math.floor(nv);
+    if (rng.next() < nv - f) f++;
+    vegetation[i] = f < 0 ? 0 : f > 255 ? 255 : f;
+  }
+}
+
 /** One simulated day of slow processes: plants, soil, drought regime, calendar. */
 export function dailyStep(world: World): void {
   const { stat, vegetation, moisture, soil, rng, size } = world;
@@ -247,6 +291,9 @@ export function dailyStep(world: World): void {
       soil[i] = f < 1 ? 1 : f > 255 ? 255 : f;
     }
   }
+
+  growWaterPlants(world, stat.shallow, tOffset);
+  growWaterPlants(world, lakeBeds(stat), tOffset);
 
   // Drought regime.
   if (world.drought.active) {

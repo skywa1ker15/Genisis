@@ -4,7 +4,7 @@
  * no dependency on Node, the browser, Cloudflare or the wall clock.
  */
 import { ENV_STEP_TICKS, Rng, TICKS_PER_DAY, clamp, valueNoise } from './core.ts';
-import { SEA_LEVEL, Water, generateStaticWorld, type StaticWorld } from './worldgen.ts';
+import { SEA_LEVEL, SHALLOW_DEPTH, Water, generateStaticWorld, type StaticWorld } from './worldgen.ts';
 import { dailyStep, envStep } from './environment.ts';
 import { Life, type SpeciesInfo } from './organisms.ts';
 import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
@@ -94,6 +94,7 @@ export interface World {
 
 /** Maximum plant biomass a cell can sustain right now. */
 export function capacity(stat: StaticWorld, i: number, moisture: number, soil: number): number {
+  if (stat.water[i] === Water.Ocean || stat.water[i] === Water.Lake) return waterPlantCapacity(stat, i);
   if (stat.water[i] !== Water.Land) return 0;
   const moist = clamp((moisture - 15) / 80, 0, 1);
   const soilF = 0.62 + (0.38 * soil) / 255;
@@ -105,6 +106,12 @@ export function capacity(stat: StaticWorld, i: number, moisture: number, soil: n
   const vol = stat.volcanic[i];
   const lava = vol > 150 ? 1 - 0.9 * ((vol - 150) / 105) : 1;
   return 255 * moist * soilF * (1 - stat.slope[i] * 0.75) * alpine * beach * lava;
+}
+
+/** Water plants need light: lush just below the surface, thin at the edge of the shallows, none in the deep. */
+function waterPlantCapacity(stat: StaticWorld, i: number): number {
+  const d = (stat.waterLevel[i] - stat.height[i]) / SHALLOW_DEPTH;
+  return d >= 1 ? 0 : 215 * (1 - 0.65 * d);
 }
 
 /** Plant growth suitability of a temperature, 0..1. */

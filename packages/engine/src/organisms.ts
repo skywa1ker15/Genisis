@@ -10,6 +10,8 @@
  * sections so a checkpoint is the exact in-memory population.
  */
 
+import { SHALLOW_DEPTH } from './worldgen.ts';
+
 export const GENES = 24;
 
 /** Gene indices. Values are bytes (0..255); `u` below means value / 255. */
@@ -70,15 +72,19 @@ export const GENE_NAMES = [
 ] as const;
 
 /** Genes that shape how a creature lives (appearance excluded): used to measure how far lineages have drifted apart. */
-export const FUNCTIONAL_GENES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18] as const;
+export const FUNCTIONAL_GENES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 21, 22, 23] as const;
+/** Limb genes: they remake the whole body, so a difference here sets two animals further apart than one in temperament. */
+export const LIMB_GENES = [Gene.Swim, Gene.Wing, Gene.Neck] as const;
+const LIMB_WEIGHT = 3;
 
-/** Mean absolute difference per functional gene between two genomes (0..255). */
+/** Mean absolute difference per functional gene between two genomes (0..255), limb genes counting threefold. */
 export function geneticDistance(a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number): number {
   let d = 0;
   for (let k = 0; k < FUNCTIONAL_GENES.length; k++) {
     const g = FUNCTIONAL_GENES[k];
-    const x = a[ao + g] - b[bo + g];
-    d += x < 0 ? -x : x;
+    // Genomes on record from before the limb genes existed simply lack them.
+    const x = (a[ao + g] ?? 0) - (b[bo + g] ?? 0);
+    d += (x < 0 ? -x : x) * (g >= Gene.Swim ? LIMB_WEIGHT : 1);
   }
   return d / FUNCTIONAL_GENES.length;
 }
@@ -96,8 +102,11 @@ export const enum Act {
   SeekMate = 9,
   Follow = 10,
   Rest = 11,
+  /** Shown, never chosen: any activity that has it moving through water or air (see visibleAct). */
+  Swim = 12,
+  Fly = 13,
 }
-export const ACT_NAMES = ['Idle', 'Wandering', 'Grazing', 'Searching for food', 'Hunting', 'Scavenging', 'Heading to water', 'Drinking', 'Fleeing', 'Courting', 'Following its mother', 'Resting'] as const;
+export const ACT_NAMES = ['Idle', 'Wandering', 'Grazing', 'Searching for food', 'Hunting', 'Scavenging', 'Heading to water', 'Drinking', 'Fleeing', 'Courting', 'Following its mother', 'Resting', 'Swimming', 'Flying'] as const;
 
 export const enum Death {
   Starvation = 0,
@@ -211,6 +220,14 @@ export class Life {
   meatEff!: Float32Array;
   emax!: Float32Array;
   basal!: Float32Array;
+  /** Swim gene as 0..1, and the deepest water it can enter (height units; -1 = none). */
+  swim!: Float32Array;
+  depth!: Float32Array;
+  /** How far the wings help a body this heavy: 0..1 for leaping and gliding, and lift, which is true flight from CAN_FLY up. */
+  glide!: Float32Array;
+  lift!: Float32Array;
+  /** Share of the canopy it can get at, 0..1. */
+  reach!: Float32Array;
   lifespan!: Uint32Array;
   maturity!: Uint32Array;
   next!: Int32Array; // spatial-hash chain
@@ -228,7 +245,7 @@ export class Life {
       if (self[name]) arr.set(self[name].subarray(0, Math.min(self[name].length, arr.length)) as never);
       self[name] = arr;
     }
-    for (const name of ['mass', 'speed', 'sense', 'plantEff', 'meatEff', 'emax', 'basal'] as const) {
+    for (const name of ['mass', 'speed', 'sense', 'plantEff', 'meatEff', 'emax', 'basal', 'swim', 'depth', 'glide', 'lift', 'reach'] as const) {
       const arr = new Float32Array(cap);
       if (self[name]) arr.set(self[name] as Float32Array);
       self[name] = arr;
@@ -273,18 +290,29 @@ export class Life {
     const m = 0.25 + 2.75 * size * size;
     const diet = u(Gene.Diet);
     const armor = u(Gene.Armor);
+    const swim = u(Gene.Swim);
+    const wing = u(Gene.Wing);
+    const neck = u(Gene.Neck);
     this.mass[s] = m;
-    this.speed[s] = (0.3 + 0.8 * u(Gene.Speed)) * (0.8 + 0.25 * Math.sqrt(m)) * (1 - 0.18 * armor);
+    // Fins, wings and stilts all get in the way of running. The first steps cost next to nothing; a finished limb costs a lot.
+    this.speed[s] = (0.3 + 0.8 * u(Gene.Speed)) * (0.8 + 0.25 * Math.sqrt(m)) * (1 - 0.18 * armor) * (1 - 0.4 * swim * swim) * (1 - 0.3 * wing * wing) * (1 - 0.1 * neck);
+    this.swim[s] = swim;
+    this.depth[s] = swimDepth(swim);
+    this.glide[s] = wing * lightness(m) * (1 - 0.6 * armor);
+    this.lift[s] = wingLift(m, armor, swim, wing, neck);
+    // Big bodies stand tall, long necks reach further, and climbers and flyers feed among the branches.
+    this.reach[s] = Math.min(1, massReach(m) + 1.1 * neck + 0.9 * this.glide[s]);
     this.sense[s] = 3 + 9 * u(Gene.Sense);
     // Bigger guts get more out of coarse plants.
-    this.plantEff[s] = Math.max(0, Math.min(1, 1 - diet)) * Math.min(1, 0.82 + 0.1 * m);
-    this.meatEff[s] = Math.max(0, Math.min(1, 1.25 * diet - 0.1)) * 0.9;
+    this.plantEff[s] = Math.max(0, 1 - Math.pow(diet, 1.4)) * Math.min(1, 0.82 + 0.1 * m) * (1 - 0.3 * wing); // …and a flyer cannot carry one
+    this.meatEff[s] = Math.max(0, Math.min(1, 1.25 * Math.pow(diet, 0.8) - 0.1)) * 0.9; // a little flesh is easy to digest; living on it takes a specialist
     this.emax[s] = 100 * m;
-    // Kleiber-style scaling, plus the running costs of speed, senses, water economy, brains and armour.
-    this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift) + 0.1 * u(Gene.Learning) + 0.14 * armor);
+    // Kleiber-style scaling, plus the running costs of speed, senses, water economy, brains, armour and limbs.
+    this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift) + 0.1 * u(Gene.Learning) + 0.14 * armor + 0.1 * swim + 0.22 * wing + 0.2 * neck);
     const days = (40 + 360 * u(Gene.Lifespan)) * (0.6 + 0.5 * m);
     this.lifespan[s] = Math.round(days * TICKS_PER_DAY_LIFE);
-    this.maturity[s] = Math.round(days * 0.15 * TICKS_PER_DAY_LIFE);
+    // However short its life, a body takes time to grow.
+    this.maturity[s] = Math.round(Math.max(days * 0.15, 11 * Math.sqrt(Math.sqrt(m))) * TICKS_PER_DAY_LIFE);
   }
 
   /** Rebuild the free list and derived traits after loading a checkpoint. */
@@ -324,6 +352,48 @@ export class Life {
   }
 }
 
+/** Lift at which an animal truly flies. */
+export const CAN_FLY = 0.3;
+
+/** How little its weight holds a body back in the air: 1 up to about half the usual mass, 0 for the heavy. */
+function lightness(mass: number): number {
+  return mass <= 0.75 ? 1 : mass >= 1.6 ? 0 : (1.6 - mass) / 0.85;
+}
+
+function wingLift(mass: number, armor: number, swim: number, wing: number, neck: number): number {
+  const spread = wing <= 0.33 ? 0 : wing >= 0.68 ? 1 : (wing - 0.33) / 0.35;
+  return spread * lightness(mass) * (1 - 0.8 * armor) * (1 - 0.6 * neck) * (1 - 0.4 * swim);
+}
+
+/** Canopy reach that comes with body size alone. */
+export function massReach(mass: number): number {
+  return mass <= 0.5 ? 0 : mass >= 1.5 ? 1 : mass - 0.5;
+}
+
+/** Deepest water a swimmer can enter: first only the shore, then all the shallows, and the open sea for the best. */
+function swimDepth(swim: number): number {
+  if (swim < 0.04) return -1;
+  const shallow = swim >= 0.42 ? SHALLOW_DEPTH : (SHALLOW_DEPTH * (swim - 0.04)) / 0.38;
+  return swim <= 0.55 ? shallow : shallow + (swim - 0.55) * 2.5;
+}
+
+export type BodyPlan = 'walker' | 'swimmer' | 'flyer' | 'long-necked';
+export const BODY_PLANS: readonly BodyPlan[] = ['walker', 'swimmer', 'flyer', 'long-necked'];
+/** Gene values from which a body counts as a swimmer or as long-necked. */
+const SWIMMER_AT = 0.42;
+const NECK_AT = 0.42;
+
+/** What a genome's limbs add up to: the way of life its body is built for. */
+export function bodyPlan(genome: ArrayLike<number>): BodyPlan {
+  const u = (g: number) => (genome[g] ?? 0) / 255;
+  const size = u(Gene.Size);
+  if (wingLift(0.25 + 2.75 * size * size, u(Gene.Armor), u(Gene.Swim), u(Gene.Wing), u(Gene.Neck)) >= CAN_FLY) return 'flyer';
+  const swim = u(Gene.Swim);
+  const neck = u(Gene.Neck);
+  if (swim >= SWIMMER_AT && swim >= neck) return 'swimmer';
+  return neck >= NECK_AT ? 'long-necked' : 'walker';
+}
+
 export interface SpeciesInfo {
   id: number;
   name: string;
@@ -338,6 +408,8 @@ export interface SpeciesInfo {
   markTick: number;
   /** For a hybrid kind: the two species it was crossed from. */
   hybridOf?: [number, number];
+  /** The body plan its kind (or the line it came from) last evolved into; absent while still a plain walker. */
+  plan?: BodyPlan;
 }
 
 /** A short plain-language description of what a genome makes. */
@@ -348,7 +420,9 @@ export function describeGenome(genome: ArrayLike<number>): string {
   const sizeWord = m < 0.45 ? 'tiny' : m < 0.85 ? 'small' : m < 1.5 ? 'medium-sized' : m < 2.3 ? 'large' : 'huge';
   const dietWord = diet < 0.25 ? 'plant-eater' : diet < 0.42 ? 'plant-leaning omnivore' : diet < 0.6 ? 'omnivore' : diet < 0.78 ? 'meat-leaning omnivore' : 'predator';
   const armor = (genome[Gene.Armor] ?? 0) / 255;
-  return `${armor > 0.6 ? 'armoured ' : armor > 0.4 ? 'horned ' : ''}${sizeWord} ${dietWord}`;
+  const plan = bodyPlan(genome);
+  const planWord = plan === 'swimmer' ? 'swimming ' : plan === 'flyer' ? 'winged ' : plan === 'long-necked' ? 'long-necked ' : '';
+  return `${armor > 0.6 ? 'armoured ' : armor > 0.4 ? 'horned ' : ''}${sizeWord} ${planWord}${dietWord}`;
 }
 
 const ONSETS = ['v', 't', 'k', 'm', 'n', 'r', 'l', 's', 'd', 'b', 'g', 'h', 'z', 'th', 'sh', 'kr', 'br', 'dr', 'gl', 'st'];
