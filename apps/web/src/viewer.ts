@@ -5,17 +5,17 @@
  */
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SEA_LEVEL, Water, biomeAt, hash2, lavaGlow, seasonalOffset, valueNoise, worldDate, type Replay, type World } from '@genesis/engine';
 import { CreatureLayer, type Playback } from './creatures.ts';
+import { FloraLayer } from './flora.ts';
 import { DEPTH_RANGE, detailTerrain, makeClouds, makeSea, makeSky, puffTexture, type Clouds, type GroundShader } from './scenery.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
-const QUALITY: Record<Quality, { step: number; trees: number; pixelRatio: number; rain: number; shadow: number; rocks: number; clouds: number }> = {
-  low: { step: 4, trees: 1500, pixelRatio: 1, rain: 400, shadow: 0, rocks: 400, clouds: 6 },
-  medium: { step: 2, trees: 5000, pixelRatio: 1.5, rain: 900, shadow: 2048, rocks: 1500, clouds: 10 },
-  high: { step: 1, trees: 11000, pixelRatio: 2, rain: 1600, shadow: 4096, rocks: 3500, clouds: 14 },
+const QUALITY: Record<Quality, { step: number; pixelRatio: number; rain: number; shadow: number; clouds: number }> = {
+  low: { step: 4, pixelRatio: 1, rain: 400, shadow: 0, clouds: 6 },
+  medium: { step: 2, pixelRatio: 1.5, rain: 900, shadow: 2048, clouds: 10 },
+  high: { step: 1, pixelRatio: 2, rain: 1600, shadow: 4096, clouds: 14 },
 };
 
 const c = (hex: number) => new THREE.Color(hex);
@@ -68,11 +68,11 @@ export class Viewer {
   private ground?: GroundShader;
   private depthTex?: THREE.DataTexture;
   private clouds?: Clouds;
-  private rocks?: THREE.InstancedMesh;
+  private flora?: FloraLayer;
+  private floraQuality?: Quality;
   private time = 0;
   private intro?: { t: number; from: THREE.Vector3; to: THREE.Vector3 };
   private abyss?: THREE.Mesh;
-  private trees: THREE.InstancedMesh[] = [];
   private fires?: THREE.Points;
   private volcano = new THREE.Group();
   private smoke?: THREE.Points;
@@ -184,8 +184,7 @@ export class Viewer {
       this.builtFor = key;
     }
     this.paintTerrain(world);
-    this.buildTrees(world);
-    this.buildRocks(world);
+    this.buildFlora(world);
     this.buildClouds(world);
     this.buildFires(world);
     this.buildStorms(world);
@@ -440,118 +439,14 @@ export class Viewer {
     fresh.needsUpdate = true;
   }
 
-  private buildTrees(world: World): void {
-    for (const t of this.trees) {
-      this.scene.remove(t);
-      t.dispose();
-      (t.material as THREE.Material).dispose();
+  /** Plants and rocks. The layer is kept between checkpoints and rebuilt when the quality changes. */
+  private buildFlora(world: World): void {
+    if (this.floraQuality !== this.quality) {
+      this.flora?.dispose();
+      this.flora = new FloraLayer(this.scene, this.quality);
+      this.floraQuality = this.quality;
     }
-    this.trees = [];
-    const size = world.size;
-    const max = QUALITY[this.quality].trees;
-    let forest = 0;
-    for (let i = 0; i < size * size; i++) if (world.vegetation[i] >= 120 && world.stat.water[i] === Water.Land) forest++;
-    if (forest === 0) return;
-    const p = Math.min(1, max / forest);
-    const geos = Viewer.treeGeos();
-    const make = (g: THREE.BufferGeometry) => {
-      const m = new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0, flatShading: true, vertexColors: true }), Math.min(max, forest));
-      m.count = 0;
-      return m;
-    };
-    const conifers = make(geos.conifer);
-    const broad = make(geos.broad);
-    const palms = make(geos.palm);
-    const m4 = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const e = new THREE.Euler();
-    const pos = new THREE.Vector3();
-    const scl = new THREE.Vector3();
-    const col = new THREE.Color();
-    const date = worldDate(world.tick);
-    const autumn = date.seasonIndex === 2 ? 1 : date.seasonIndex === 3 ? 0.35 : 0;
-    const seasonT = seasonalOffset(date.yearPhase);
-    let total = 0;
-    for (let y = 0; y < size && total < max; y++) {
-      for (let x = 0; x < size && total < max; x++) {
-        const i = y * size + x;
-        const v = world.vegetation[i];
-        if (v < 120 || world.stat.water[i] !== Water.Land || world.burnFlag[i]) continue;
-        const r = hash2(world.seed ^ 0x51ed, x, y);
-        if (r > p) continue;
-        const t = world.stat.baseTemp[i];
-        const b = biomeAt(world, i);
-        const jx = hash2(world.seed ^ 0x77, x, y) - 0.5;
-        const jz = hash2(world.seed ^ 0x99, x, y) - 0.5;
-        const sc = (0.9 + (v - 120) / 110) * (0.8 + r * 0.5) * (size / 512) * 1.5;
-        const mesh = t < 5 || b === 8 ? conifers : b === 15 || (t > 21 && world.stat.height[i] < SEA_LEVEL + 0.012) ? palms : broad;
-        pos.set(x - size / 2 + jx * 0.8, this.groundY(world, i) - 0.05, y - size / 2 + jz * 0.8);
-        e.set(jx * 0.12, r * Math.PI * 2, jz * 0.12);
-        q.setFromEuler(e);
-        if (mesh === conifers) scl.set(sc * 0.85, sc * 1.45, sc * 0.85);
-        else if (mesh === palms) scl.set(sc, sc * 1.2, sc);
-        else scl.set(sc * 1.1, sc * (0.9 + jz * 0.3), sc * 1.1);
-        mesh.setMatrixAt(mesh.count, m4.compose(pos, q, scl));
-        col.copy(t < 5 ? COL.taiga : t > 19 ? COL.jungle : COL.forest).multiplyScalar(0.75 + r * 0.5);
-        if (b === 15) col.lerp(COL.mangrove, 0.5);
-        if (autumn > 0 && t > 4 && t < 20 && mesh === broad) col.lerp(COL.autumn, 0.6 * autumn * (0.5 + jx));
-        if (t + seasonT < -2) col.lerp(COL.snow, 0.55);
-        mesh.setColorAt(mesh.count, col);
-        mesh.count++;
-        total++;
-      }
-    }
-    for (const mesh of [conifers, broad, palms]) {
-      if (mesh.count === 0) {
-        mesh.dispose();
-        (mesh.material as THREE.Material).dispose();
-        continue;
-      }
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.trees.push(mesh);
-      this.scene.add(mesh);
-    }
-  }
-
-  /** Tree shapes; the trunk is painted brown through vertex colours so the instance colour only tints the leaves. */
-  private static treeGeoCache?: { conifer: THREE.BufferGeometry; broad: THREE.BufferGeometry; palm: THREE.BufferGeometry };
-  private static treeGeos(): { conifer: THREE.BufferGeometry; broad: THREE.BufferGeometry; palm: THREE.BufferGeometry } {
-    if (Viewer.treeGeoCache) return Viewer.treeGeoCache;
-    const paint = (g: THREE.BufferGeometry, rgb: [number, number, number]) => {
-      const geo = g.index ? g.toNonIndexed() : g;
-      geo.deleteAttribute('uv');
-      const n = geo.getAttribute('position').count;
-      const col = new Float32Array(n * 3);
-      for (let k = 0; k < n; k++) col.set(rgb, k * 3);
-      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      return geo;
-    };
-    const bark: [number, number, number] = [1.1, 0.75, 0.55];
-    const trunk = (h: number, r: number) => paint(new THREE.CylinderGeometry(r * 0.7, r, h, 5).translate(0, h / 2, 0), bark);
-    const conifer = mergeGeometries([
-      trunk(0.45, 0.09),
-      paint(new THREE.ConeGeometry(0.6, 0.95, 6).translate(0, 0.75, 0), [1, 1, 1]),
-      paint(new THREE.ConeGeometry(0.45, 0.8, 6).translate(0, 1.2, 0), [1.08, 1.08, 1.08]),
-      paint(new THREE.ConeGeometry(0.28, 0.55, 6).translate(0, 1.6, 0), [1.15, 1.15, 1.15]),
-    ])!;
-    const broad = mergeGeometries([
-      trunk(0.7, 0.1),
-      paint(new THREE.IcosahedronGeometry(0.55, 0).scale(1, 0.85, 1).translate(0, 1.05, 0), [1, 1, 1]),
-      paint(new THREE.IcosahedronGeometry(0.36, 0).translate(0.25, 1.3, 0.1), [1.12, 1.12, 1.12]),
-      paint(new THREE.IcosahedronGeometry(0.32, 0).translate(-0.22, 1.25, -0.15), [0.92, 0.92, 0.92]),
-    ])!;
-    const fronds: THREE.BufferGeometry[] = [paint(new THREE.CylinderGeometry(0.05, 0.08, 1.4, 5).translate(0, 0.7, 0).rotateZ(0.08), bark)];
-    for (let k = 0; k < 6; k++) {
-      const f = new THREE.ConeGeometry(0.12, 0.85, 3).rotateZ(Math.PI / 2 + 0.35).translate(0.42, 1.38, 0).rotateY((k / 6) * Math.PI * 2);
-      fronds.push(paint(f, [1.05, 1.05, 1.05]));
-    }
-    const palm = mergeGeometries(fronds)!;
-    for (const g of [conifer, broad, palm]) g.computeVertexNormals();
-    Viewer.treeGeoCache = { conifer, broad, palm };
-    return Viewer.treeGeoCache;
+    this.flora!.build(world, (cell) => this.groundY(world, cell), QUALITY[this.quality].step);
   }
 
   private buildFires(world: World): void {
@@ -616,64 +511,6 @@ export class Viewer {
       this.rainSets.push({ points, top: cloudY, bottom: 0 });
     }
   }
-
-  /** Boulders on steep, rocky, volcanic and badland ground. */
-  private buildRocks(world: World): void {
-    if (this.rocks) {
-      this.scene.remove(this.rocks);
-      this.rocks.dispose();
-      (this.rocks.material as THREE.Material).dispose();
-      this.rocks = undefined;
-    }
-    const size = world.size;
-    const s = world.stat;
-    const max = QUALITY[this.quality].rocks;
-    const spots: number[] = [];
-    for (let i = 0; i < size * size; i++) {
-      if (s.water[i] !== Water.Land) continue;
-      const rocky = s.slope[i] > 0.42 || s.volcanic[i] > 170 || (s.rainBase[i] < 0.2 && s.slope[i] > 0.18);
-      if (rocky && hash2(world.seed ^ 0x70c, i % size, (i / size) | 0) < 0.16) spots.push(i);
-    }
-    if (!spots.length) return;
-    const keep = Math.min(1, max / spots.length);
-    if (!Viewer.rockGeo) {
-      const g = new THREE.DodecahedronGeometry(0.5, 0);
-      g.scale(1, 0.7, 0.85);
-      Viewer.rockGeo = g;
-    }
-    const mesh = new THREE.InstancedMesh(Viewer.rockGeo, new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true }), Math.min(max, spots.length));
-    const m4 = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const e = new THREE.Euler();
-    const pos = new THREE.Vector3();
-    const scl = new THREE.Vector3();
-    const col = new THREE.Color();
-    let count = 0;
-    for (const i of spots) {
-      if (count >= mesh.count) break;
-      const x = i % size;
-      const y = (i / size) | 0;
-      const r = hash2(world.seed ^ 0x3311, x, y);
-      if (r > keep) continue;
-      const k = (0.7 + hash2(world.seed ^ 0x99aa, x, y) * 1.8) * (size / 512);
-      pos.set(x - size / 2 + r - 0.5, this.groundY(world, i) + k * 0.12, y - size / 2 + hash2(world.seed ^ 0x12, x, y) - 0.5);
-      e.set(r * 6.3, r * 40, r * 17);
-      q.setFromEuler(e);
-      scl.set(k * (0.8 + r), k, k * (1.3 - r * 0.5));
-      mesh.setMatrixAt(count, m4.compose(pos, q, scl));
-      col.copy(s.volcanic[i] > 170 ? COL.basalt : s.rainBase[i] < 0.2 ? COL.badlands : COL.rock).multiplyScalar(0.7 + r * 0.5);
-      mesh.setColorAt(count, col);
-      count++;
-    }
-    mesh.count = count;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    this.rocks = mesh;
-    this.scene.add(mesh);
-  }
-  private static rockGeo?: THREE.BufferGeometry;
 
   private buildClouds(world: World): void {
     if (this.clouds) {
@@ -928,6 +765,7 @@ export class Viewer {
       this.sky.uniforms.uTime.value = this.time;
       if (this.ground) this.ground.uTime.value = this.time;
       this.clouds?.update(dt);
+      this.flora?.update(dt, this.camera);
       for (const set of this.rainSets) {
         const a = set.points.geometry.getAttribute('position') as THREE.BufferAttribute;
         const arr = a.array as Float32Array;
@@ -953,6 +791,7 @@ export class Viewer {
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.resize);
     this.controls.dispose();
+    this.flora?.dispose();
     this.renderer.dispose();
   }
 }
