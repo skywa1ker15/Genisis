@@ -1,6 +1,6 @@
 # GENESIS
 
-A persistent, autonomous artificial world. It lives on GitHub, advances three times a day whether or not anyone is watching, and can be visited from a phone as an installable app.
+A persistent, autonomous artificial world. It lives on GitHub, advances about eight times a day whether or not anyone is watching, and can be visited from a phone as an installable app.
 
 **Island (GitHub Pages):** https://skywa1ker15.github.io/Genisis/ · **Daily timeline:** https://skywa1ker15.github.io/Genisis/timeline.html
 
@@ -19,10 +19,10 @@ A persistent, autonomous artificial world. It lives on GitHub, advances three ti
 
 ## How it runs: entirely on GitHub
 
-The workflow **Daily island** (`.github/workflows/island.yml`) runs about three times a day, and also on demand. GitHub's own schedule is unreliable on a quiet repository, so each run starts the **Island timer** workflow (`.github/workflows/island-timer.yml`), which waits about 7 hours and then starts the next run. The 20-minute schedule stays as a backup, and a quick `due` job skips it unless 7 hours have passed since the last run:
+The workflow **Daily island** (`.github/workflows/island.yml`) runs about every 3 hours, and also on demand. GitHub's own schedule is unreliable on a quiet repository, so each run starts the **Island timer** workflow (`.github/workflows/island-timer.yml`), which waits just under 3 hours and then starts the next run. The 20-minute schedule stays as a backup, and a quick `due` job skips it unless 4 hours have passed since the last run:
 
 1. Checks out the `world-data` branch, which holds the whole world as plain files: the checkpoint (`world.gns.gz`, plus `previous.gns.gz` for recovery), the chronicle, statistics, run log and one picture of the island per day.
-2. Simulates the world up to "now" — ten world years per real day, so each run advances about three years. The day's picture and statistics are updated by each run. Missed time is made up by the next runs: one run simulates up to three real days' worth, or 40 minutes of computing, whichever comes first.
+2. Simulates the world up to "now" — ten world years per real day, so each run advances a little over a year. The day's picture and statistics are updated by each run. Missed time is made up by the next runs: one run simulates up to three real days' worth, or 40 minutes of computing, whichever comes first.
 3. Draws today's top-down picture of the island (terrain, vegetation, water, fires, storms and every creature) as a PNG.
 4. Saves everything back to `world-data` as a single commit, so the branch never grows without bound.
 5. Builds the static app and publishes it, with the world data, to GitHub Pages.

@@ -851,7 +851,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       'p',
       {},
       STATIC
-        ? 'The world advances about every seven hours on GitHub, at a rate of ten world years per real day, whether or not anyone is watching. Nothing outside GitHub is involved.'
+        ? 'The world advances about every three hours on GitHub, at a rate of ten world years per real day, whether or not anyone is watching. Nothing outside GitHub is involved.'
         : 'The world advances in the cloud about once an hour, at a rate of one world year per real day, whether or not this app is open.',
     ),
   ];

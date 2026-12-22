@@ -1,6 +1,6 @@
 name: Daily island
 
-# Advances the island about three times a day and publishes it to GitHub Pages.
+# Advances the island about eight times a day and publishes it to GitHub Pages.
 # Everything happens on GitHub: the world is stored as files on the
 # `world-data` branch, and no outside service, API or AI is used.
 # The world clock is tied to real time, so a late or missed run is made up by
@@ -9,8 +9,8 @@ on:
   schedule:
     # Backup only. GitHub drops scheduled slots on a quiet repository (this one never fired
     # between 8 and 10 Dec 2026), so the `Island timer` workflow, started by the `next` job
-    # below, is what actually starts a run about every 7 hours. If a slot does fire, the `due`
-    # job skips it unless at least 7 hours have passed since the last run.
+    # below, is what actually starts a run about every 3 hours. If a slot does fire, the `due`
+    # job skips it unless at least 4 hours have passed since the last run.
     - cron: '7,27,47 * * * *'
   workflow_dispatch:
   push:
@@ -50,7 +50,7 @@ jobs:
             last=$(curl -fsSL "https://raw.githubusercontent.com/${REPO}/world-data/meta.json" | jq -r '.lastRunAt // 0' || echo 0)
             hours=$(( ( $(date +%s) - ${last:-0} / 1000 ) / 3600 ))
             echo "Last run ${hours} h ago."
-            [ "$hours" -lt 7 ] && run=false
+            [ "$hours" -lt 4 ] && run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
@@ -122,7 +122,7 @@ jobs:
       - if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
-  # Restart the 7-hour countdown after every run that did work, whether it passed or failed,
+  # Restart the 3-hour countdown after every run that did work, whether it passed or failed,
   # so the island keeps going without relying on GitHub's schedule.
   next:
     needs: [due, island]
