@@ -94,6 +94,8 @@ export class CreatureLayer {
   private ease: Float32Array;
   private level: Uint8Array;
   private ground: Float32Array;
+  /** 1 while a creature is too far away for its footing to be worked out. */
+  private flat: Uint8Array;
   private heading: Float32Array;
   private scale: Float32Array;
   /** Body width and length for the shadow, height of the back and leg length, all in body units. */
@@ -142,6 +144,7 @@ export class CreatureLayer {
     this.ease = new Float32Array(n * EASED);
     this.level = new Uint8Array(n).fill(2);
     this.ground = new Float32Array(n);
+    this.flat = new Uint8Array(n).fill(1);
     this.heading = new Float32Array(n);
     this.scale = new Float32Array(n).fill(1);
     this.build = new Float32Array(n * 4).fill(0.5);
@@ -290,7 +293,7 @@ export class CreatureLayer {
     const light = 0.26 + 0.38 * p;
     // Greens and blues are held back a little: no fur is that vivid.
     const cool = ramp(0.17, 0.3, hue) * (1 - ramp(0.8, 0.92, hue));
-    this.a.setHSL((hue + 1) % 1, clamp01(0.3 + 0.35 * (1 - p) + own * 0.05) * (0.9 - 0.32 * cool), light * 0.92 + own * 0.025);
+    this.a.setHSL((hue + 1) % 1, clamp01(0.3 + 0.35 * (1 - p) + own * 0.05) * (0.95 - 0.2 * cool), light * 0.82 + own * 0.025);
     if (light > 0.36) this.b.copy(this.a).multiplyScalar(0.2).offsetHSL(0.02, 0.06, 0);
     else this.b.setHSL((hue + 1.04) % 1, 0.3, 0.66);
 
@@ -408,6 +411,16 @@ export class CreatureLayer {
     const d1 = 6 * a * (1 - a);
     const d2 = 1 - 4 * a + 3 * a2;
     const d3 = 3 * a2 - 2 * a;
+    // How far each kind of change gets toward its goal this frame.
+    const part = (rate: number) => 1 - Math.exp(-step * rate);
+    const k12 = part(12);
+    const k7 = part(7);
+    const k6 = part(6);
+    const k5 = part(5);
+    const k4 = part(4);
+    const k3 = part(3);
+    const k2 = part(2.5);
+    const k1 = part(1.3);
     const slope = (before: number, after: number) => (before * after <= 0 ? 0 : (2 * before * after) / (before + after));
     for (let s = 0; s < this.slots; s++) {
       let x = 0;
@@ -477,14 +490,13 @@ export class CreatureLayer {
       }
       if (floor < 0 && flying) floor = 0;
 
-      const speed = Math.hypot(vx, vy);
+      const speed = Math.sqrt(vx * vx + vy * vy);
       const pace = speed / scale; // body lengths a second
       let turn = 0;
       if (speed > 0.06) {
-        const want = Math.atan2(vx, vy);
-        let d = want - this.heading[s];
-        d = Math.atan2(Math.sin(d), Math.cos(d));
-        turn = fresh ? d : d * (1 - Math.exp(-step * (3 + pace * 5)));
+        let d = Math.atan2(vx, vy) - this.heading[s];
+        d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2;
+        turn = fresh ? d : d * Math.min(1, step * (3 + pace * 5));
         this.heading[s] += turn;
       }
 
@@ -499,8 +511,8 @@ export class CreatureLayer {
         head = act === Act.Hunt ? 0.16 : -0.12;
       } else if (act === Act.Graze || act === Act.Scavenge) {
         // Heads come up now and then to look about, each in its own time, and lift to walk on.
-        const look = Math.sin(this.clock * 0.37 + s * 1.7) + Math.sin(this.clock * 0.23 + s * 0.9);
-        head = (0.96 + 0.05 * Math.sin(this.clock * 3.1 + s)) * (1 - ramp(1.25, 1.6, look)) * (1 - 0.5 * ramp(0.2, 0.6, pace));
+        const look = !close ? 0 : Math.sin(this.clock * 0.37 + s * 1.7) + Math.sin(this.clock * 0.23 + s * 0.9);
+        head = (close ? 0.96 + 0.05 * Math.sin(this.clock * 3.1 + s) : 0.96) * (1 - ramp(1.25, 1.6, look)) * (1 - 0.5 * ramp(0.2, 0.6, pace));
       } else if (act === Act.Drink) head = 1.03;
       else if (act === Act.Rest) {
         lying = 1 - ramp(0.05, 0.25, pace);
@@ -512,34 +524,51 @@ export class CreatureLayer {
         head = 0.1;
         lying = 0;
       }
-      const k = (rate: number) => (fresh ? 1 : 1 - Math.exp(-step * rate));
-      const to = (i: number, v: number, f: number) => (E[e + i] += (v - E[e + i]) * f);
-      to(Ease.Stride, flying ? 0 : stride, k(7));
-      to(Ease.Run, run, k(5));
-      to(Ease.Head, head, k(3.2));
-      to(Ease.Lying, lying, k(2.4));
-      to(Ease.Wet, wet, k(4));
-      const air = to(Ease.Air, flying ? 1 : 0, k(2.6));
-      const high = (1.3 + 0.9 * (((s * 0.618) % 1) + 0.25 * Math.sin(this.clock * 0.6 + s))) * scale + 1.2;
-      const before = E[e + Ease.Altitude];
-      const altitude = to(Ease.Altitude, flying ? high : 0, k(1.3));
-      const climb = step > 0 && !fresh ? (altitude - before) / step : 0;
-      // Birds bank into turns; everyone else leans a touch at speed.
+      const to = (i: number, v: number, f: number) => (E[e + i] += (v - E[e + i]) * (fresh ? 1 : f));
+      to(Ease.Stride, flying ? 0 : stride, k7);
+      to(Ease.Run, run, k5);
+      to(Ease.Head, head, k3);
+      to(Ease.Lying, lying, k2);
+      to(Ease.Wet, wet, k4);
+      const air = flying || E[e + Ease.Air] > 0.001 ? to(Ease.Air, flying ? 1 : 0, k2) : (E[e + Ease.Air] = 0);
+      let altitude = 0;
       const rate = step > 0 && !fresh ? turn / step : 0;
-      to(Ease.Roll, Math.max(-0.9, Math.min(0.9, -rate * (0.35 * air + 0.035 * E[e + Ease.Run]))), k(4));
-      to(Ease.Pitch, Math.max(-0.5, Math.min(0.5, (-climb / Math.max(1, speed + scale)) * 0.8)) * air - 0.22 * wet * (1 - swim), k(4));
-      const lookAbout = Math.max(0, Math.sin(this.clock * 0.31 + s * 2.3) - 0.55) * Math.sin(this.clock * 0.77 + s * 4.1) * 1.6;
-      to(Ease.Glance, pace < 0.25 && head < 0.3 && !flying ? lookAbout : 0, k(2.5));
-      // Beat hard to climb, then hold the wings still and glide.
-      const glide = ramp(-0.1, 0.5, Math.sin(this.clock * 0.55 + s * 2.1));
-      to(Ease.Beat, clamp01(1 - 0.85 * glide + climb * 0.4), k(2.5));
-      if (close) {
-        const reach = 0.35 * scale;
-        const steep = (v: number) => Math.max(-0.7, Math.min(0.7, v)) * (1 - clamp01(E[e + Ease.Wet] * 2)) * (1 - air);
-        const f = k(6);
-        to(Ease.SlopeX, steep((this.heightAt(x + reach, y) - this.heightAt(x - reach, y)) / (2 * reach)), f);
-        to(Ease.SlopeZ, steep((this.heightAt(x, y + reach) - this.heightAt(x, y - reach)) / (2 * reach)), f);
+      if (air > 0) {
+        const high = (1.3 + 0.9 * (((s * 0.618) % 1) + 0.25 * Math.sin(this.clock * 0.6 + s))) * scale + 1.2;
+        const before = E[e + Ease.Altitude];
+        altitude = to(Ease.Altitude, flying ? high : 0, k1);
+        const climb = step > 0 && !fresh ? (altitude - before) / step : 0;
+        to(Ease.Pitch, Math.max(-0.5, Math.min(0.5, (-climb / Math.max(1, speed + scale)) * 0.8)) * air, k4);
+        // Beat hard to climb, then hold the wings still and glide.
+        const glide = ramp(-0.1, 0.5, Math.sin(this.clock * 0.55 + s * 2.1));
+        to(Ease.Beat, clamp01(1 - 0.85 * glide + climb * 0.4), k2);
+        this.flap[s] = (this.flap[s] + step * (5 + 9 / Math.sqrt(1 + scale)) * (0.35 + 0.65 * E[e + Ease.Beat])) % (Math.PI * 2);
       } else {
+        E[e + Ease.Altitude] = 0;
+        to(Ease.Pitch, -0.22 * wet * (1 - swim), k4);
+      }
+      if (close || air > 0) {
+        // Birds bank into turns; everyone else leans a touch at speed.
+        to(Ease.Roll, Math.max(-0.9, Math.min(0.9, -rate * (0.35 * air + 0.035 * E[e + Ease.Run]))), k4);
+      } else E[e + Ease.Roll] = 0;
+      if (close) {
+        const lookAbout = Math.max(0, Math.sin(this.clock * 0.31 + s * 2.3) - 0.55) * Math.sin(this.clock * 0.77 + s * 4.1) * 1.6;
+        to(Ease.Glance, pace < 0.25 && head < 0.3 && !flying ? lookAbout : 0, k2);
+        const reach = 0.35 * scale;
+        const level = (1 - clamp01(E[e + Ease.Wet] * 2)) * (1 - air);
+        const steep = (v: number) => Math.max(-1.1, Math.min(1.1, v)) * level;
+        const f = this.flat[s] ? 1 : k6; // coming into view: stand properly at once
+        const east = this.heightAt(x + reach, y);
+        const west = this.heightAt(x - reach, y);
+        const south = this.heightAt(x, y + reach);
+        const north = this.heightAt(x, y - reach);
+        to(Ease.SlopeX, steep((east - west) / (2 * reach)), f);
+        to(Ease.SlopeZ, steep((south - north) / (2 * reach)), f);
+        // In a dip the ground rises toward the feet: stand on it rather than in it.
+        if (wet === 0) floor = Math.max(floor, (east + west) / 2, (south + north) / 2);
+      } else {
+        // Too far away to see any of this.
+        E[e + Ease.Glance] = 0;
         E[e + Ease.SlopeX] = 0;
         E[e + Ease.SlopeZ] = 0;
       }
@@ -549,11 +578,11 @@ export class CreatureLayer {
       const length = Math.max(0.3, legs * (1 + 1.3 * E[e + Ease.Run]));
       const cadence = Math.min(3.4, pace / length) * (1 - E[e + Ease.Wet]) + E[e + Ease.Wet] * (0.7 + Math.min(1.2, pace * 0.6));
       this.gait[s] = (this.gait[s] + step * cadence * Math.PI * 2) % (Math.PI * 4);
-      this.flap[s] = (this.flap[s] + step * (5 + 9 / Math.sqrt(1 + scale)) * (0.35 + 0.65 * E[e + Ease.Beat])) % (Math.PI * 2);
 
       this.px[s] = wx;
       this.pz[s] = wz;
-      this.ground[s] = fresh || !close ? floor : (this.ground[s] += (floor - this.ground[s]) * k(12));
+      this.ground[s] = fresh || this.flat[s] ? floor : (this.ground[s] += (floor - this.ground[s]) * k12);
+      this.flat[s] = close ? 0 : 1;
       const lift = this.ground[s] + altitude;
       this.py[s] = Math.max(0, lift);
       this.shown[s] = 1;
