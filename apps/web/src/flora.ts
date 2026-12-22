@@ -121,6 +121,8 @@ interface Uniforms {
   uTime: { value: number };
   uWind: { value: number };
   uStorm: { value: THREE.Vector4[] };
+  /** The creature to keep in view (xyz) and how wide a gap to clear (0 = none). */
+  uReveal: { value: THREE.Vector4 };
 }
 
 /** An instanced mesh refilled as the camera moves. */
@@ -263,7 +265,7 @@ class Field {
 
 export class FloraLayer {
   private q: Budget;
-  private uniforms: Uniforms = { uTime: { value: 0 }, uWind: { value: 0.5 }, uStorm: { value: Array.from({ length: STORMS }, () => new THREE.Vector4(0, 0, 1, 0)) } };
+  private uniforms: Uniforms = { uTime: { value: 0 }, uWind: { value: 0.5 }, uStorm: { value: Array.from({ length: STORMS }, () => new THREE.Vector4(0, 0, 1, 0)) }, uReveal: { value: new THREE.Vector4() } };
   /** Hand-over distances: start and end of fading in, then of fading out. */
   private ranges = {
     near: { value: new THREE.Vector4() },
@@ -329,6 +331,7 @@ export class FloraLayer {
       sh.uniforms.uWind = this.uniforms.uWind;
       sh.uniforms.uStorm = this.uniforms.uStorm;
       sh.uniforms.uRange = range;
+      sh.uniforms.uReveal = this.uniforms.uReveal;
       sh.vertexShader = sh.vertexShader
         .replace(
           '#include <common>',
@@ -339,6 +342,7 @@ uniform float uTime;
 uniform float uWind;
 uniform vec4 uStorm[${STORMS}];
 uniform vec4 uRange;
+uniform vec4 uReveal;
 varying vec2 vFade;
 varying float vSnow;`,
         )
@@ -392,7 +396,19 @@ if (aFx.x > 0.0) {
 mvPosition = viewMatrix * mvPosition;
 gl_Position = projectionMatrix * mvPosition;
 // Fully handed over to another level of detail: draw nothing.
-if (vFade.x <= 0.0 || vFade.y >= 1.0${turf ? ' || keep <= 0.02' : ''}) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`,
+if (vFade.x <= 0.0 || vFade.y >= 1.0${turf ? ' || keep <= 0.02' : ''}) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);${
+  turf
+    ? ''
+    : `
+else if (uReveal.w > 0.0) {
+  // Leaves between the camera and the creature being watched thin out to a hint.
+  vec3 ray = uReveal.xyz - cameraPosition;
+  vec3 leaf = (instanceMatrix * vec4(transformed, 1.0)).xyz - cameraPosition;
+  float along = dot(leaf, ray) / dot(ray, ray);
+  float aside = length(leaf - ray * along);
+  vFade.x *= mix(0.03, 1.0, max(smoothstep(0.7, 1.0, aside / uReveal.w), smoothstep(1.0, 1.12, along)));
+}`
+}`,
         );
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', '#include <common>\nvarying vec2 vFade;\nvarying float vSnow;')
@@ -1015,6 +1031,13 @@ if (vFade.x < 1.0 || vFade.y > 0.0) {
   }
 
   // -------------------------------------------------------------- update ---
+  /** Clear the view to a creature being watched (null = nothing to clear). */
+  reveal(p: { x: number; y: number; z: number; r: number } | null): void {
+    const u = this.uniforms.uReveal.value;
+    if (p) u.set(p.x, p.y, p.z, u.w + (p.r - u.w) * 0.15);
+    else u.w = u.w < 0.05 ? 0 : u.w * 0.85;
+  }
+
   /** Move the wind on, and bring detail in around the camera. */
   update(dt: number, camera: THREE.PerspectiveCamera): void {
     if (!this.world || !this.plants || !this.turf) return;

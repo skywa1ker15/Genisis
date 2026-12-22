@@ -25,6 +25,7 @@ const QUALITY: Record<Quality, { triangles: number; pixelRatio: number; shadow: 
 };
 
 const TMP = new THREE.Color();
+const REVEAL = new THREE.Vector3();
 const SPOT = new THREE.Vector3();
 
 /** The renderer's own filmic curve (ACES, as three.js applies it), for colours it does not reach. */
@@ -287,7 +288,7 @@ export class Viewer {
     this.following = follow;
     if (slot >= 0 && follow && this.world) {
       const offset = this.camera.position.clone().sub(this.controls.target);
-      const want = this.world.size * 0.09;
+      const want = this.hscale * 0.17; // close enough to see what it is doing
       if (offset.length() > want) offset.setLength(want);
       this.camera.position.copy(this.controls.target).add(offset);
     }
@@ -555,7 +556,8 @@ export class Viewer {
         if (c.shown[this.selected]) {
           this.marker.visible = true;
           this.marker.position.set(c.px[this.selected], c.py[this.selected] + 0.4, c.pz[this.selected]);
-          this.marker.scale.setScalar(Math.max(0.8, this.world.size / 420));
+          // The ring keeps about the same size on screen, so it circles an animal up close and still shows from afar.
+          this.marker.scale.setScalar(Math.max(0.4, this.camera.position.distanceTo(this.marker.position) * 0.022));
           if (this.following && !this.focusAnim) {
             const t = this.controls.target;
             const dx = c.px[this.selected] - t.x;
@@ -588,7 +590,14 @@ export class Viewer {
         this.weather.update(dt, this.shownTick, this.world.tick, this.camera);
         this.vfx.update(this.time);
       }
-      this.flora?.update(dt, this.camera);
+      const watched = this.selected;
+      const c = this.creatures;
+      if (this.flora) {
+        // Clear a gap in the leaves, as wide as a small part of the view, so a chosen creature is never lost behind them.
+        const seen = watched >= 0 && c && c.shown[watched] ? { x: c.px[watched], y: c.py[watched], z: c.pz[watched] } : null;
+        this.flora.reveal(seen && { ...seen, r: this.camera.position.distanceTo(REVEAL.set(seen.x, seen.y, seen.z)) * 0.2 });
+        this.flora.update(dt, this.camera);
+      }
       if (this.flashLight) {
         const f = this.air.uFlash.value;
         this.flashLight.position.set(f.x, f.y, f.z);
