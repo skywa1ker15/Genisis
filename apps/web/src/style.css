@@ -177,7 +177,8 @@ a.btn { text-decoration: none; }
 /* ---- Polish: glass, motion and depth ---- */
 .brand, .gate-brand { background: linear-gradient(100deg, #e8b45a 20%, #fff1cf 45%, #e8b45a 70%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: sheen 7s linear infinite; }
 @keyframes sheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
-.world-date, .world-sub { text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55); }
+.world-date, .world-sub { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75), 0 0 10px rgba(0, 0, 0, 0.5); }
+.world-sub { color: rgba(255, 255, 255, 0.88); }
 .icon-btn { border: 1px solid var(--line); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); transition: transform 0.16s ease, background 0.2s ease, box-shadow 0.2s ease; }
 .icon-btn:hover { background: var(--fill-2); transform: translateY(-1px); }
 .icon-btn:active { transform: scale(0.94); }
@@ -217,4 +218,16 @@ button.event:hover { background: var(--fill); }
 .spinner { width: 42px; height: 42px; border: 0; background: conic-gradient(from 0deg, transparent 0 25%, var(--accent)); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px)); mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px)); }
 @media (prefers-reduced-motion: reduce) {
   .brand, .gate-brand, .sheet:not([hidden]), .cell:not([hidden]), .species, .trait i b, .meter i b, .banner { animation: none; }
+}
+
+/* Narrow screens: the buttons fill the first row, so the date and status get a row of their own. */
+@media (max-width: 680px) {
+  .hud { flex-wrap: wrap; gap: 4px 6px; background: linear-gradient(to bottom, rgba(6, 9, 13, 0.82) 45%, rgba(6, 9, 13, 0)); }
+  .hud .brand { margin-right: auto; letter-spacing: 0.2em; }
+  .hud .clock { order: 1; flex: 1 0 100%; text-align: left; }
+  .banner { top: calc(100px + var(--safe-t)); }
+}
+@media (max-width: 350px) {
+  .hud .brand { letter-spacing: 0.08em; }
+  .hud .icon-btn { width: 36px; height: 36px; }
 }
