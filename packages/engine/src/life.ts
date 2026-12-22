@@ -343,6 +343,7 @@ function moveToward(world: World, s: number, tx: number, ty: number, speed: numb
   }
   const frac = speed / L.speed[s];
   L.energy[s] -= effort * stepLen * 0.02 * L.basal[s] * 22 * (0.5 + 1.5 * frac * frac);
+  if (L.energy[s] < 0) L.energy[s] = 0; // the last step can cost no more than is left
   // Plant-eaters carry seeds onto bare ground, and leave dung behind.
   const ni = (ny | 0) * size + (nx | 0);
   if (ni !== i && L.seeds[s] > 0) {
@@ -1547,7 +1548,7 @@ export function lifeStep(world: World): void {
     }
     if (isDeep(world, i) && !canRest(world, s, L.x[s], L.y[s])) {
       // Staying aloft over water is hard work; without wings it is drowning.
-      if (L.lift[s] >= CAN_FLY) L.energy[s] -= L.basal[s] * 0.8;
+      if (L.lift[s] >= CAN_FLY) L.energy[s] = Math.max(0, L.energy[s] - L.basal[s] * 0.8);
       else {
         hp -= 0.6;
         if (cause < 0) cause = Death.Exposure;
@@ -1573,7 +1574,7 @@ export function lifeStep(world: World): void {
     // Slow processes, once a day per creature.
     if ((L.age[s] + s) % TICKS_PER_DAY === 0 && L.parasites[s] > 0) {
       const p = L.parasites[s];
-      L.energy[s] -= (p / 255) * 0.06 * emax;
+      L.energy[s] = Math.max(0, L.energy[s] - (p / 255) * 0.06 * emax);
       if (L.health[s] > 80 && L.energy[s] > emax * 0.7) L.parasites[s] = p > 3 ? p - 3 : 0; // a well-fed body fights them off
       else if (p < 255 && rng.next() < 0.4) L.parasites[s] = p + 1;
     }
