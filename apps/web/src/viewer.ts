@@ -5,49 +5,39 @@
  */
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { SEA_LEVEL, Water, biomeAt, hash2, lavaGlow, seasonalOffset, valueNoise, worldDate, type Replay, type World } from '@genesis/engine';
+import { TICKS_PER_DAY, worldDate, type Replay, type World } from '@genesis/engine';
 import { CreatureLayer, type Playback } from './creatures.ts';
 import { FloraLayer } from './flora.ts';
-import { DEPTH_RANGE, detailTerrain, makeClouds, makeSea, makeSky, puffTexture, type Clouds, type GroundShader } from './scenery.ts';
+import { GroundMaps, groundMaterial, sceneHeights, terrainGeometry } from './ground.ts';
+import { makePost, type Post } from './post.ts';
+import { makeAir, makeSea, makeSky, type Sea } from './scenery.ts';
+import { surfaceTextures } from './textures.ts';
+import { Vfx, smokeColumns } from './vfx.ts';
+import { Weather } from './weather.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
-const QUALITY: Record<Quality, { step: number; pixelRatio: number; rain: number; shadow: number; clouds: number }> = {
-  low: { step: 4, pixelRatio: 1, rain: 400, shadow: 0, clouds: 6 },
-  medium: { step: 2, pixelRatio: 1.5, rain: 900, shadow: 2048, clouds: 10 },
-  high: { step: 1, pixelRatio: 2, rain: 1600, shadow: 4096, clouds: 14 },
+/** `triangles` is the terrain's whole budget, whatever the size of the map. */
+const QUALITY: Record<Quality, { triangles: number; pixelRatio: number; shadow: number; clouds: number; texture: number }> = {
+  low: { triangles: 60_000, pixelRatio: 1, shadow: 0, clouds: 7, texture: 128 },
+  medium: { triangles: 220_000, pixelRatio: 1.5, shadow: 2048, clouds: 13, texture: 256 },
+  high: { triangles: 600_000, pixelRatio: 2, shadow: 4096, clouds: 18, texture: 512 },
 };
 
-const c = (hex: number) => new THREE.Color(hex);
-const COL = {
-  sand: c(0xd8c594),
-  dry: c(0xb49f74),
-  scrub: c(0x9c9a62),
-  grass: c(0x7da44a),
-  lush: c(0x4f8a3a),
-  forest: c(0x2e5f2c),
-  taiga: c(0x2f5a44),
-  jungle: c(0x1f6a33),
-  autumn: c(0xb5762c),
-  tundra: c(0x8c8f72),
-  rock: c(0x7c7770),
-  snow: c(0xf2f5f7),
-  wetland: c(0x55784e),
-  fresh: c(0x3f86b4),
-  seabedShallow: c(0xb9b287),
-  seabedDeep: c(0x1b2b3a),
-  ember: c(0xff6a1a),
-  ash: c(0x4a4541),
-  reef: c(0x3fc7c0),
-  coral: c(0xe7877a),
-  savanna: c(0xc2b25a),
-  mangrove: c(0x3c6b3e),
-  basalt: c(0x2b2a2c),
-  lava: c(0xff4a12),
-  badlands: c(0xb4673c),
-  moor: c(0x7f6f78),
-  alpine: c(0x93b35a),
-};
+const TMP = new THREE.Color();
+const SPOT = new THREE.Vector3();
+
+/** The renderer's own filmic curve (ACES, as three.js applies it), for colours it does not reach. */
+function toneCurve(col: THREE.Color, exposure: number): void {
+  const e = exposure / 0.6;
+  const r = (0.59719 * col.r + 0.35458 * col.g + 0.04823 * col.b) * e;
+  const g = (0.076 * col.r + 0.90834 * col.g + 0.01566 * col.b) * e;
+  const b = (0.0284 * col.r + 0.13383 * col.g + 0.83777 * col.b) * e;
+  const f = (v: number) => (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081);
+  const [x, y, z] = [f(r), f(g), f(b)];
+  const k = (v: number) => Math.min(1, Math.max(0, v));
+  col.setRGB(k(1.60475 * x - 0.53108 * y - 0.07367 * z), k(-0.10208 * x + 1.10813 * y - 0.00605 * z), k(-0.00327 * x - 0.07276 * y + 1.07602 * z));
+}
 
 export interface PickResult {
   x: number;
@@ -63,23 +53,23 @@ export class Viewer {
   private moon = new THREE.DirectionalLight(0x8fa8ff, 0);
   private hemi = new THREE.HemisphereLight(0xbfd8ff, 0x3a3326, 0.5);
   private terrain?: THREE.Mesh;
-  private sea = makeSea();
-  private sky = makeSky();
-  private ground?: GroundShader;
-  private depthTex?: THREE.DataTexture;
-  private clouds?: Clouds;
+  private maps?: GroundMaps;
+  private heights = new Float32Array(0);
+  private air = makeAir();
+  private sea!: Sea;
+  private sky!: THREE.Mesh;
+  private weather!: Weather;
+  private vfx!: Vfx;
+  private post: Post | null = null;
+  private flashLight?: THREE.PointLight;
   private flora?: FloraLayer;
   private floraQuality?: Quality;
   private time = 0;
   private intro?: { t: number; from: THREE.Vector3; to: THREE.Vector3 };
-  private abyss?: THREE.Mesh;
-  private fires?: THREE.Points;
-  private volcano = new THREE.Group();
-  private smoke?: THREE.Points;
-  private lavaLight = new THREE.PointLight(0xff5a1a, 0, 0, 1.6);
-  private stormGroup = new THREE.Group();
   private marker: THREE.Mesh;
-  private rainSets: { points: THREE.Points; top: number; bottom: number }[] = [];
+  /** Share of the full pixel count drawn; lowered when the device cannot keep up. */
+  private sharpness = 1;
+  private slow = { frames: 0, time: 0 };
   private world?: World;
   private builtFor = '';
   private quality: Quality;
@@ -94,8 +84,10 @@ export class Viewer {
   private replay: Replay | null = null;
   private selected = -1;
   private following = false;
-  private lastLitTick = -1;
+  private lastShadow = -1;
   private lastReported = -1;
+  /** World time on screen: the recording's clock, or the checkpoint's own. */
+  private shownTick = 0;
   onPick?: (p: PickResult) => void;
   /** A creature was tapped. `live` is false if it died before the end of the recording. */
   onPickOrganism?: (slot: number, live: boolean) => void;
@@ -104,7 +96,8 @@ export class Viewer {
 
   constructor(private canvas: HTMLCanvasElement, quality: Quality) {
     this.quality = quality;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality !== 'low', powerPreference: 'high-performance' });
+    // Medium and high quality smooth their edges in an off-screen buffer (see post.ts).
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -115,11 +108,12 @@ export class Viewer {
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.zoomToCursor = true;
     this.controls.addEventListener('change', () => (this.dirty = true));
-    this.scene.add(this.sun, this.moon, this.hemi, this.stormGroup, this.sun.target, this.moon.target, this.volcano, this.sky.mesh, this.sea.mesh);
+    this.scene.add(this.sun, this.moon, this.hemi, this.sun.target, this.moon.target);
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // The shadow map is redrawn only when the sun moves, not every frame.
     this.renderer.shadowMap.autoUpdate = false;
     this.scene.fog = new THREE.FogExp2(0x9cc3ea, 0.0009);
+    this.equip();
 
     this.marker = new THREE.Mesh(
       new THREE.RingGeometry(1.6, 2.3, 32).rotateX(-Math.PI / 2),
@@ -135,11 +129,35 @@ export class Viewer {
     this.loop();
   }
 
+  /** Make the sky, sea, weather and effects for the current quality, replacing any made before. */
+  private equip(): void {
+    if (this.sky) {
+      for (const m of [this.sky, this.sea.mesh, this.sea.deep]) {
+        this.scene.remove(m);
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      }
+      this.weather.dispose();
+      this.vfx.dispose();
+      this.post?.dispose();
+    }
+    const q = this.quality;
+    const tex = surfaceTextures(QUALITY[q].texture);
+    this.sky = makeSky(this.air, q, tex);
+    this.sea = makeSea(this.air, q, tex);
+    this.weather = new Weather(this.air, q, tex);
+    this.vfx = new Vfx(this.air, q, tex);
+    this.post = q === 'low' ? null : makePost(this.renderer, q);
+    this.scene.add(this.sky, this.sea.mesh, this.sea.deep, this.weather.group, this.vfx.group);
+  }
+
   private resize = (): void => {
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY[this.quality].pixelRatio));
+    const ratio = Math.min(window.devicePixelRatio || 1, QUALITY[this.quality].pixelRatio) * this.sharpness;
+    this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h, false);
+    this.post?.setSize(w, h, ratio);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.dirty = true;
@@ -149,6 +167,8 @@ export class Viewer {
     if (q === this.quality) return;
     this.quality = q;
     this.builtFor = '';
+    this.sharpness = 1;
+    this.equip();
     this.resize();
     if (this.world) {
       const replay = this.replay;
@@ -159,17 +179,14 @@ export class Viewer {
 
   setDaylight(on: boolean): void {
     this.daylight = on;
-    this.lastLitTick = -1;
+    this.lastShadow = -1;
     if (this.world) this.applyTimeOfDay(this.world);
     this.dirty = true;
   }
 
   /** Height in scene units of a cell's ground (or water surface for lakes). */
-  private groundY(world: World, i: number): number {
-    const s = world.stat;
-    const h = s.water[i] === Water.Lake ? s.waterLevel[i] : s.height[i];
-    const d = h - SEA_LEVEL;
-    return d >= 0 ? d * this.hscale : d * this.hscale * 0.55;
+  private groundY(_world: World, i: number): number {
+    return this.heights[i];
   }
 
   /** Show a (new) checkpoint. Terrain geometry is reused when the planet is the same. */
@@ -177,40 +194,67 @@ export class Viewer {
     const first = !this.world;
     this.world = world;
     const size = world.size;
-    this.hscale = size * 0.3;
-    const key = `${world.seed}:${size}:${this.quality}`;
+    // Mountains keep their height when the map around the founding island grows.
+    this.hscale = (world.geo?.base.size ?? size) * 0.3;
+    const key = `${world.seed}:${size}:${world.stat.revision}:${this.quality}`;
     if (key !== this.builtFor) {
       this.buildTerrain(world);
       this.builtFor = key;
     }
-    this.paintTerrain(world);
+    this.maps!.paint(world);
     this.buildFlora(world);
-    this.buildClouds(world);
-    this.buildFires(world);
-    this.buildStorms(world);
-    this.buildVolcano(world);
+    this.buildWeather(world);
     this.applyTimeOfDay(world);
+    this.shownTick = world.tick;
     this.replay = null;
     this.selected = -1;
     this.following = false;
     this.buildCreatures();
     if (first) {
-      this.controls.target.set(0, 0, 0);
-      // Pull back on tall, narrow screens so the whole landmass is in view.
-      const fit = Math.max(1, 1.05 / this.camera.aspect);
-      this.camera.position.set(0, size * 0.62 * fit, size * 0.78 * fit);
-      this.controls.minDistance = size * 0.05;
-      this.controls.maxDistance = size * 2.6;
+      const { x, z, reach } = this.landBounds(world);
+      this.controls.target.set(x, 0, z);
+      // Low enough to see the horizon on a wide screen; higher, and further back, on a tall narrow one.
+      const narrow = Math.max(0, 1 - this.camera.aspect);
+      const far = reach * (1.4 + 2.0 * narrow);
+      const tilt = 0.44 + 0.38 * narrow;
+      this.camera.position.set(x, Math.sin(tilt) * far, z + Math.cos(tilt) * far);
+      this.controls.minDistance = this.hscale * 0.14;
+      this.controls.maxDistance = Math.max(size * 1.9, far * 1.4);
       this.controls.update();
       // Arrive from high above and settle over the island.
       if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         const to = this.camera.position.clone();
-        this.intro = { t: 0, from: new THREE.Vector3(size * 0.9, size * 1.5 * fit, size * 1.7 * fit), to };
+        this.intro = { t: 0, from: new THREE.Vector3(x + reach * 1.3, far * 0.95, z + far * 1.5), to };
         this.camera.position.copy(this.intro.from);
       }
     }
     this.animating = true; // the sea, clouds and smoke are always moving
     this.dirty = true;
+  }
+
+  /** Middle and reach of the land in scene units, so the opening view fits an island of any size. */
+  private landBounds(world: World): { x: number; z: number; reach: number } {
+    const { size } = world;
+    const { land } = world.stat;
+    if (!land.length) return { x: 0, z: 0, reach: size * 0.42 };
+    const col = new Uint32Array(size);
+    const row = new Uint32Array(size);
+    for (const i of land) {
+      col[i % size]++;
+      row[(i / size) | 0]++;
+    }
+    // Leave out the last half percent on each side, or one far islet would pull the view off centre.
+    const span = (a: Uint32Array): [number, number] => {
+      const cut = land.length * 0.005;
+      let lo = 0;
+      let hi = size - 1;
+      for (let s = a[lo]; s < cut; s += a[++lo]);
+      for (let s = a[hi]; s < cut; s += a[--hi]);
+      return [lo, hi];
+    };
+    const [x0, x1] = span(col);
+    const [y0, y1] = span(row);
+    return { x: (x0 + x1 - size) / 2, z: (y0 + y1 - size) / 2, reach: Math.max(x1 - x0, y1 - y0) / 2 };
   }
 
   /** Attach the recording of the latest run; creatures then replay what they actually did. */
@@ -225,7 +269,7 @@ export class Viewer {
     const world = this.world;
     if (!world || (world.life.count === 0 && !this.replay)) return;
     this.creatures = new CreatureLayer(this.scene, world, this.replay, (cell) => this.groundY(world, cell), this.quality);
-    this.lastLitTick = -1;
+    this.lastShadow = -1;
     this.dirty = true;
   }
 
@@ -262,65 +306,31 @@ export class Viewer {
 
   private buildTerrain(world: World): void {
     const size = world.size;
-    const step = QUALITY[this.quality].step;
-    const n = Math.floor((size - 1) / step) + 1;
-    const pos = new Float32Array(n * n * 3);
-    for (let gy = 0; gy < n; gy++) {
-      for (let gx = 0; gx < n; gx++) {
-        const x = Math.min(size - 1, gx * step);
-        const y = Math.min(size - 1, gy * step);
-        const k = (gy * n + gx) * 3;
-        pos[k] = x - size / 2;
-        pos[k + 1] = this.groundY(world, y * size + x);
-        pos[k + 2] = y - size / 2;
-      }
-    }
-    const idx = new Uint32Array((n - 1) * (n - 1) * 6);
-    let t = 0;
-    for (let gy = 0; gy < n - 1; gy++) {
-      for (let gx = 0; gx < n - 1; gx++) {
-        const a = gy * n + gx;
-        const b = a + 1;
-        const d = a + n;
-        const e = d + 1;
-        idx[t++] = a;
-        idx[t++] = d;
-        idx[t++] = b;
-        idx[t++] = b;
-        idx[t++] = d;
-        idx[t++] = e;
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * n * 3), 3));
-    geo.setAttribute('aWater', new THREE.BufferAttribute(new Float32Array(n * n), 1));
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    geo.userData = { n, step };
-
+    const q = QUALITY[this.quality];
+    this.heights = sceneHeights(world, this.hscale);
     if (this.terrain) {
       this.scene.remove(this.terrain);
       this.terrain.geometry.dispose();
+      (this.terrain.material as THREE.Material).dispose();
     }
-    let mat = this.terrain?.material as THREE.MeshStandardMaterial | undefined;
-    if (!mat) {
-      mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0 });
-      this.ground = detailTerrain(mat);
-    }
-    this.terrain = new THREE.Mesh(geo, mat);
+    this.maps?.dispose();
+    this.maps = new GroundMaps(world, this.heights, this.hscale, this.quality);
+    this.terrain = new THREE.Mesh(terrainGeometry(this.heights, size, q.triangles), groundMaterial(this.air, this.maps, this.quality, surfaceTextures(q.texture)));
+    // Animals and plants stand on the mesh as drawn, which is coarser than the map it came from.
+    this.heights = this.terrain.geometry.userData.heights;
     this.terrain.castShadow = true;
     this.terrain.receiveShadow = true;
     this.scene.add(this.terrain);
 
     // Sun shadows, covering the whole island.
-    const shadow = QUALITY[this.quality].shadow;
-    this.renderer.shadowMap.enabled = shadow > 0;
-    this.sun.castShadow = shadow > 0;
-    if (shadow > 0) {
+    this.renderer.shadowMap.enabled = q.shadow > 0;
+    this.sun.castShadow = q.shadow > 0;
+    if (q.shadow > 0) {
+      const { x, z, reach } = this.landBounds(world);
+      const half = reach * 1.32;
+      this.sun.target.position.set(x, 0, z);
+      this.sun.target.updateMatrixWorld();
       const cam = this.sun.shadow.camera;
-      const half = size * 0.74;
       cam.left = -half;
       cam.right = half;
       cam.top = half;
@@ -328,115 +338,22 @@ export class Viewer {
       cam.near = size * 0.1;
       cam.far = size * 3.2;
       cam.updateProjectionMatrix();
-      if (this.sun.shadow.mapSize.x !== shadow) {
+      if (this.sun.shadow.mapSize.x !== q.shadow) {
         this.sun.shadow.map?.dispose();
         this.sun.shadow.map = null;
-        this.sun.shadow.mapSize.set(shadow, shadow);
+        this.sun.shadow.mapSize.set(q.shadow, q.shadow);
       }
       this.sun.shadow.bias = -0.0004;
-      this.sun.shadow.normalBias = (size * 1.6) / shadow + 0.6;
+      this.sun.shadow.normalBias = (half * 2.2) / q.shadow + 0.6;
     }
 
-    // The sea reads the seabed around sea level to pale over shallows and break on the shore.
-    const depth = new Uint8Array(size * size);
-    for (let i = 0; i < size * size; i++) {
-      const h = world.stat.water[i] === Water.Ocean ? world.stat.height[i] : Math.max(world.stat.height[i], SEA_LEVEL + 0.01);
-      depth[i] = Math.max(0, Math.min(255, Math.round(((h - SEA_LEVEL) / DEPTH_RANGE) * 127.5 + 127.5)));
-    }
-    this.depthTex?.dispose();
-    this.depthTex = new THREE.DataTexture(depth, size, size, THREE.RedFormat, THREE.UnsignedByteType);
-    this.depthTex.magFilter = this.depthTex.minFilter = THREE.LinearFilter;
-    this.depthTex.needsUpdate = true;
-    this.sea.uniforms.uDepth.value = this.depthTex;
+    this.sea.uniforms.uSeaMap.value = this.maps.sea;
     this.sea.uniforms.uSize.value = size;
-    this.sea.mesh.scale.set(size * 8, 1, size * 8);
-    this.sea.mesh.position.y = 0;
-    // A deep floor beyond the map edge, so open ocean looks the same inside and outside the simulated area.
-    if (!this.abyss) {
-      this.abyss = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: COL.seabedDeep }));
-      this.scene.add(this.abyss);
-    }
-    this.abyss.scale.set(size * 8, 1, size * 8);
-    this.abyss.position.y = -SEA_LEVEL * this.hscale * 0.55 - 0.5;
-  }
-
-  /** Vertex colours from the persisted fields: vegetation, moisture, snow line, fire. */
-  private paintTerrain(world: World): void {
-    if (!this.terrain) return;
-    const geo = this.terrain.geometry;
-    const { n, step } = geo.userData as { n: number; step: number };
-    const colors = geo.getAttribute('color') as THREE.BufferAttribute;
-    const arr = colors.array as Float32Array;
-    const fresh = geo.getAttribute('aWater') as THREE.BufferAttribute;
-    const size = world.size;
-    const s = world.stat;
-    const date = worldDate(world.tick);
-    const seasonT = seasonalOffset(date.yearPhase);
-    const autumn = date.seasonIndex === 2 ? 1 : date.seasonIndex === 3 ? 0.35 : 0;
-    const glow = lavaGlow(world);
-    const col = new THREE.Color();
-    for (let gy = 0; gy < n; gy++) {
-      for (let gx = 0; gx < n; gx++) {
-        const x = Math.min(size - 1, gx * step);
-        const y = Math.min(size - 1, gy * step);
-        const i = y * size + x;
-        const w = s.water[i];
-        if (w === Water.Ocean) {
-          const depth = Math.min(1, (SEA_LEVEL - s.height[i]) / 0.16);
-          col.copy(COL.seabedShallow).lerp(COL.seabedDeep, Math.sqrt(depth));
-          if (biomeAt(world, i) === 17) col.copy(COL.reef).lerp(COL.coral, hash2(world.seed ^ 0xc0, x >> 1, y >> 1) > 0.78 ? 0.6 : 0.05);
-        } else if (w === Water.Lake || w === Water.River) {
-          col.copy(COL.fresh);
-          if (w === Water.River) col.lerp(COL.grass, 0.25 * (1 - s.river[i] / 255));
-        } else {
-          const v = world.vegetation[i] / 255;
-          const m = world.moisture[i] / 255;
-          const t = s.baseTemp[i];
-          const b = biomeAt(world, i);
-          // Bare ground by climate…
-          if (b === 3) col.copy(COL.sand);
-          else col.copy(COL.sand).lerp(COL.dry, Math.min(1, s.rainBase[i] * 3 + m));
-          if (t < 2) col.lerp(COL.tundra, Math.min(1, (2 - t) / 8));
-          // …covered by whatever is actually growing there.
-          const canopy = t < 5 ? COL.taiga : t > 19 && m > 0.55 ? COL.jungle : COL.forest;
-          if (v > 0.02) {
-            const green = col.clone();
-            green.copy(v < 0.2 ? COL.scrub : COL.grass);
-            if (v > 0.3) green.lerp(COL.lush, Math.min(1, (v - 0.3) / 0.17));
-            if (v > 0.47) green.lerp(canopy, Math.min(1, (v - 0.47) / 0.25));
-            if (autumn > 0 && t > 4 && t < 20 && v > 0.3) green.lerp(COL.autumn, 0.45 * autumn);
-            col.lerp(green, Math.min(1, v * 5));
-          }
-          if (b === 10) col.lerp(COL.wetland, 0.5);
-          else if (b === 14) col.lerp(COL.savanna, 0.55);
-          else if (b === 15) col.lerp(COL.mangrove, 0.7);
-          else if (b === 19) col.lerp(COL.badlands, 0.75);
-          else if (b === 20) col.lerp(COL.moor, 0.5);
-          else if (b === 18) col.lerp(COL.alpine, 0.45);
-          // Dark basalt on the upper cone, streaked where old lava flows ran; fresh lava glows.
-          const vol = s.volcanic[i];
-          if (vol > 165) col.lerp(COL.basalt, Math.max(0, Math.min(1, ((vol - 165) / 90) * (0.55 + 0.45 * valueNoise(world.seed ^ 0x1a7a, x / 3, y / 3)) * (1 - v * 1.5))));
-          if (glow > 0 && vol > 150 && world.vegetation[i] === 0) col.lerp(COL.lava, glow * Math.min(1, (vol - 150) / 60));
-          // Rock shows through on steep ground.
-          const steep = s.slope[i];
-          if (steep > 0.35) col.lerp(COL.rock, Math.min(1, (steep - 0.35) * 2.2) * (1 - v * 0.6));
-          // Snow follows today's temperature, so the snow line moves with the seasons.
-          const now = t + seasonT;
-          if (now < 0) col.lerp(COL.snow, Math.min(1, -now / 6));
-          if (world.burnFlag[i]) col.copy(COL.ember);
-          else if (world.vegetation[i] < 12 && world.soil[i] > 0 && s.rainBase[i] > 0.3 && m < 0.35 && t > 6) col.lerp(COL.ash, 0.15);
-          const jitter = 0.94 + hash2(world.seed, x, y) * 0.12;
-          col.multiplyScalar(jitter);
-        }
-        (fresh.array as Float32Array)[gy * n + gx] = w === Water.Lake || w === Water.River ? 1 : 0;
-        const k = (gy * n + gx) * 3;
-        arr[k] = col.r;
-        arr[k + 1] = col.g;
-        arr[k + 2] = col.b;
-      }
-    }
-    colors.needsUpdate = true;
-    fresh.needsUpdate = true;
+    // Far enough that its edge is lost in the haze.
+    this.sea.mesh.scale.set(size * 14, 1, size * 14);
+    this.sea.deep.scale.set(size, 1, size);
+    this.camera.far = Math.max(9000, size * 11);
+    this.camera.updateProjectionMatrix();
   }
 
   /** Plants and rocks. The layer is kept between checkpoints and rebuilt when the quality changes. */
@@ -446,189 +363,77 @@ export class Viewer {
       this.flora = new FloraLayer(this.scene, this.quality);
       this.floraQuality = this.quality;
     }
-    this.flora!.build(world, (cell) => this.groundY(world, cell), QUALITY[this.quality].step);
+    this.flora!.build(world, (cell) => this.groundY(world, cell), 1);
   }
 
-  private buildFires(world: World): void {
-    if (this.fires) {
-      this.scene.remove(this.fires);
-      this.fires.geometry.dispose();
-      (this.fires.material as THREE.Material).dispose();
-      this.fires = undefined;
+  /** Clouds, storms, fires and the volcano, all as the checkpoint has them. */
+  private buildWeather(world: World): void {
+    const height = (cell: number) => this.heights[cell];
+    let top = 0;
+    for (const h of this.heights) if (h > top) top = h;
+    this.weather.build(world, top, QUALITY[this.quality].clouds, smokeColumns(world, height));
+    this.vfx.build(world, height);
+    // Lightning also lights the trees and animals, but only a stormy world pays for the extra lamp.
+    if (this.flashLight) {
+      this.scene.remove(this.flashLight);
+      this.flashLight.dispose();
+      this.flashLight = undefined;
     }
-    const cells = world.burnCells;
-    if (cells.length === 0) return;
-    const count = Math.min(cells.length, 3000);
-    const pos = new Float32Array(count * 3);
-    const size = world.size;
-    for (let k = 0; k < count; k++) {
-      const i = cells[Math.floor((k * cells.length) / count)];
-      pos[k * 3] = (i % size) - size / 2;
-      pos[k * 3 + 1] = this.groundY(world, i) + 1.2;
-      pos[k * 3 + 2] = Math.floor(i / size) - size / 2;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.fires = new THREE.Points(
-      geo,
-      new THREE.PointsMaterial({ color: 0xff8a2a, size: 3.2, sizeAttenuation: true, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }),
-    );
-    this.scene.add(this.fires);
-  }
-
-  private buildStorms(world: World): void {
-    for (const ch of [...this.stormGroup.children]) {
-      this.stormGroup.remove(ch);
-      const m = ch as THREE.Mesh;
-      m.geometry?.dispose();
-      (m.material as THREE.Material)?.dispose();
-    }
-    this.rainSets = [];
-    const size = world.size;
-    const cloudY = this.hscale * 0.62 + 18;
-    for (const st of world.storms) {
-      const cloud = new THREE.Mesh(
-        new THREE.SphereGeometry(1, 20, 10),
-        new THREE.MeshStandardMaterial({ color: 0x4d5560, transparent: true, opacity: 0.78, roughness: 1, depthWrite: false }),
-      );
-      cloud.scale.set(st.r, st.r * 0.16, st.r);
-      cloud.position.set(st.x - size / 2, cloudY, st.y - size / 2);
-      this.stormGroup.add(cloud);
-
-      const drops = Math.round(QUALITY[this.quality].rain * (0.5 + st.power * 0.5));
-      const pos = new Float32Array(drops * 3);
-      for (let k = 0; k < drops; k++) {
-        const a = hash2(st.id, k, 1) * Math.PI * 2;
-        const rr = Math.sqrt(hash2(st.id, k, 2)) * st.r * 0.92;
-        pos[k * 3] = cloud.position.x + Math.cos(a) * rr;
-        pos[k * 3 + 1] = hash2(st.id, k, 3) * cloudY;
-        pos[k * 3 + 2] = cloud.position.z + Math.sin(a) * rr;
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      const points = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xa9c4e2, size: 0.7, transparent: true, opacity: 0.4, depthWrite: false }));
-      this.stormGroup.add(points);
-      this.rainSets.push({ points, top: cloudY, bottom: 0 });
+    if (world.storms.some((s) => s.power >= 0.5)) {
+      this.flashLight = new THREE.PointLight(0xb9c8ff, 0, 0, 1.3);
+      this.scene.add(this.flashLight);
     }
   }
 
-  private buildClouds(world: World): void {
-    if (this.clouds) {
-      this.scene.remove(this.clouds.group);
-      this.clouds.material.dispose();
-    }
-    this.clouds = makeClouds(world.size, QUALITY[this.quality].clouds, world.seed);
-    this.scene.add(this.clouds.group);
-  }
-
-  /** Smoke over the crater (thicker as pressure builds and after an eruption) and the glow of fresh lava. */
-  private buildVolcano(world: World): void {
-    if (this.smoke) {
-      this.volcano.remove(this.smoke);
-      this.smoke.geometry.dispose();
-      (this.smoke.material as THREE.Material).dispose();
-      this.smoke = undefined;
-    }
-    this.volcano.remove(this.lavaLight);
-    const v = world.stat.volcano;
-    if (!v || !world.volcano) return;
-    const size = world.size;
-    const cx = Math.round(v.x);
-    const cy = Math.round(v.y);
-    const top = this.groundY(world, Math.min(size - 1, Math.max(0, cy)) * size + Math.min(size - 1, Math.max(0, cx)));
-    this.volcano.position.set(v.x - size / 2, Math.max(0, top), v.y - size / 2);
-    const glow = lavaGlow(world);
-    const unrest = Math.min(1, Math.max(0, (world.volcano.pressure - 60) / 100));
-    const thickness = Math.max(glow, unrest);
-    const count = Math.round(40 + 260 * thickness);
-    const pos = new Float32Array(count * 3);
-    const seed = new Float32Array(count);
-    for (let k = 0; k < count; k++) {
-      seed[k] = hash2(world.seed ^ 0x5e0, k, 1);
-      pos[k * 3 + 1] = seed[k];
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.userData = { seed, height: v.r * (0.9 + 1.4 * thickness), spread: v.r * 0.35, t: 0 };
-    const mat = new THREE.PointsMaterial({
-      size: Math.max(4, v.r * 0.32),
-      map: puffTexture(),
-      color: glow > 0.3 ? 0x5a504c : 0xd8d4cf,
-      transparent: true,
-      opacity: 0.35 + 0.35 * thickness,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    this.smoke = new THREE.Points(geo, mat);
-    this.smoke.frustumCulled = false;
-    this.volcano.add(this.smoke);
-    if (glow > 0) {
-      this.lavaLight.intensity = glow * size * 9;
-      this.lavaLight.position.set(0, v.r * 0.25, 0);
-      this.volcano.add(this.lavaLight);
-    }
-  }
-
-  /** Smoke rises, drifts downwind and spreads; each puff loops back to the crater. */
-  private animateSmoke(dt: number): void {
-    const smoke = this.smoke;
-    if (!smoke) return;
-    const u = smoke.geometry.userData as { seed: Float32Array; height: number; spread: number; t: number };
-    u.t += dt;
-    const a = smoke.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const arr = a.array as Float32Array;
-    for (let k = 0; k < u.seed.length; k++) {
-      const life = (u.seed[k] + u.t * 0.05) % 1;
-      const ang = u.seed[k] * 97.3;
-      const r = u.spread * (0.15 + life * 1.3);
-      arr[k * 3] = Math.cos(ang) * r * 0.6 + life * u.spread * 1.6;
-      arr[k * 3 + 1] = life * u.height;
-      arr[k * 3 + 2] = Math.sin(ang) * r * 0.6 + life * u.spread * 0.5;
-    }
-    a.needsUpdate = true;
-  }
 
   /** Light the scene for the checkpoint's time of day (or neutral daylight if requested). */
   private applyTimeOfDay(world: World, tick = world.tick): void {
-    const d = worldDate(tick);
-    const phase = this.daylight ? 0.44 : d.dayPhase;
+    const phase = this.daylight ? 0.39 : (tick % TICKS_PER_DAY) / TICKS_PER_DAY;
     const ang = (phase - 0.25) * Math.PI * 2;
     const elev = Math.sin(ang);
     const size = world.size;
-    this.sun.position.set(Math.cos(ang) * size, Math.max(0.05, elev) * size * 0.9, size * 0.35);
+    const at = this.sun.target.position;
+    this.sun.position.set(at.x + Math.cos(ang) * size, Math.max(0.05, elev) * size * 0.9, at.z + size * 0.35);
     this.moon.position.set(-Math.cos(ang) * size, Math.max(0.2, -elev) * size * 0.9, -size * 0.3);
-    const day = THREE.MathUtils.smoothstep(elev, -0.12, 0.25);
-    const dusk = Math.max(0, 1 - Math.abs(elev) / 0.3) * (elev > -0.15 ? 1 : 0);
-    this.sun.intensity = 2.6 * day;
-    this.sun.color.setHex(0xfff4e0).lerp(c(0xff9a55), dusk * 0.85);
-    this.moon.intensity = 1.1 * (1 - day);
-    this.hemi.intensity = 0.5 + 0.3 * day;
-    this.hemi.color.setHex(0x7088c0).lerp(c(0xbfd8ff), day);
-    // Sky: deep blue overhead, pale at the horizon, warm at dawn and dusk, near black at night.
-    const horizon = c(0x0b1226).lerp(c(0xa8cdee), day).lerp(c(0xf2a26a), dusk * 0.6);
-    const top = c(0x04070f).lerp(c(0x2f6fc4), day).lerp(c(0x6a5a9a), dusk * 0.25);
-    if (world.drought.active) horizon.lerp(c(0xd9c9a0), 0.22 * day);
-    this.scene.background = null;
+    const day = THREE.MathUtils.smoothstep(elev, -0.17, 0.2);
+    const dusk = Math.max(0, 1 - Math.abs(elev - 0.03) / 0.32);
+    const dry = world.drought.active ? day : 0;
+    const a = this.air;
+    this.sun.intensity = 2.8 * day;
+    this.sun.color.setHex(0xfff3df).lerp(TMP.setHex(0xff8a45), dusk * 0.8);
+    this.moon.intensity = 1.7 * (1 - day);
+    this.hemi.intensity = 1.15 - 0.08 * day + 0.25 * dusk;
+    this.hemi.color.setHex(0x6d86c4).lerp(TMP.setHex(0xb8d4ff), day).lerp(TMP.setHex(0xc9a6b4), dusk * 0.4 * day);
+    this.hemi.groundColor.setHex(0x1d2028).lerp(TMP.setHex(0x5a4c38), day);
+    // Sky: deep blue overhead, pale at the horizon, warm on the sun's side at dawn and dusk, near black at night.
+    a.uHorizon.value.setHex(0x16244a).lerp(TMP.setHex(0x9cc4e8), day).lerp(TMP.setHex(0xd89a88), dusk * 0.42);
+    a.uTop.value.setHex(0x060c1e).lerp(TMP.setHex(0x2c66b0), day).lerp(TMP.setHex(0x41437e), dusk * 0.4);
+    if (dry) a.uHorizon.value.lerp(TMP.setHex(0xd8bd8a), 0.42 * dry);
+    a.uGlow.value.setHex(0xff7a30).multiplyScalar(1.15 * dusk);
+    a.uDay.value = day;
+    a.uSunCol.value.copy(this.sun.color);
+    a.uSunDir.value.set(Math.cos(ang), elev * 0.9, 0.35).normalize();
+    a.uMoonDir.value.set(-Math.cos(ang), Math.max(0.2, -elev) * 0.9, -0.3).normalize();
+    const d = worldDate(tick);
+    a.uMoonPhase.value = (Math.floor(tick / TICKS_PER_DAY) % 25) / 25;
+    // Northern lights belong to the long nights of winter, with a trace at either end of it.
+    a.uAurora.value = (1 - day) * Math.max(0, 1 - Math.abs(d.yearPhase - 0.875) / 0.2);
+    // Tall screens stand further back, so their air has to be clearer to show the same island.
+    const density = ((0.3 / size) * (1 + 0.9 * dry)) / (1 + 0.9 * Math.max(0, 1 - this.camera.aspect));
+    a.uFogDensity.value = density;
     const fog = this.scene.fog as THREE.FogExp2;
-    fog.color.copy(horizon);
-    fog.density = 0.5 / (size * 1.6);
-    const su = this.sky.uniforms;
-    su.uTop.value.copy(top);
-    su.uHorizon.value.copy(horizon);
-    su.uSunDir.value.copy(this.sun.position).normalize();
-    su.uMoonDir.value.copy(this.moon.position).normalize();
-    su.uSunCol.value.copy(this.sun.color);
-    su.uNight.value = 1 - day;
-    const wu = this.sea.uniforms;
-    wu.uSunDir.value.copy(day > 0.02 ? this.sun.position : this.moon.position).normalize();
-    wu.uSunCol.value.copy(day > 0.02 ? this.sun.color : c(0x9db4ff)).multiplyScalar(day > 0.02 ? 1 : 0.35);
-    wu.uSky.value.copy(horizon).lerp(top, 0.35);
-    wu.uLight.value = 0.16 + 0.84 * day;
-    wu.uFogColor.value.copy(horizon);
-    wu.uFogDensity.value = fog.density;
-    (this.abyss!.material as THREE.MeshBasicMaterial).color.copy(COL.seabedDeep).multiplyScalar(0.35 + 0.65 * day);
-    if (this.clouds) this.clouds.material.color.copy(c(0x39435c).lerp(c(0xffffff), day).lerp(c(0xffc9a0), dusk * 0.5));
-    this.renderer.shadowMap.needsUpdate = true;
+    fog.color.copy(a.uHorizon.value);
+    // Straight to the screen, three.js adds fog after the tone curve; bend its colour the same way.
+    if (!this.post) toneCurve(fog.color, this.renderer.toneMappingExposure);
+    fog.density = density;
+    this.weather.aim(a.uSunDir.value, day);
+    if (this.post) this.post.night = 1 - day;
+    // The shadow map is only redrawn once the sun has moved enough to notice.
+    const step = Math.floor(tick / 2);
+    if (step !== this.lastShadow) {
+      this.lastShadow = step;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   /** Move the camera to look at a cell and drop a marker on it. */
@@ -680,12 +485,12 @@ export class Viewer {
       const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
       const ray = new THREE.Raycaster();
       ray.setFromCamera(ndc, this.camera);
-      const hit = ray.intersectObject(this.terrain, false)[0];
-      if (!hit) return;
+      const point = this.groundHit(ray.ray);
+      if (!point) return;
       const size = this.world.size;
       if (this.creatures) {
-        const reach = Math.max(1.6, this.camera.position.distanceTo(hit.point) * 0.02);
-        const slot = this.creatures.nearest(hit.point.x, hit.point.z, reach);
+        const reach = Math.max(1.6, this.camera.position.distanceTo(point) * 0.02);
+        const slot = this.creatures.nearest(point.x, point.z, reach);
         if (slot >= 0) {
           this.selectOrganism(slot, false);
           this.onPickOrganism?.(slot, this.creatures.isLiveOccupant(slot));
@@ -693,11 +498,31 @@ export class Viewer {
         }
       }
       this.selected = -1;
-      const x = Math.min(size - 1, Math.max(0, Math.round(hit.point.x + size / 2)));
-      const y = Math.min(size - 1, Math.max(0, Math.round(hit.point.z + size / 2)));
+      const x = Math.min(size - 1, Math.max(0, Math.round(point.x + size / 2)));
+      const y = Math.min(size - 1, Math.max(0, Math.round(point.z + size / 2)));
       this.focus(x, y, false);
       this.onPick?.({ x, y });
     });
+  }
+
+  /** Where a ray first meets the ground or the sea: walked along the height map, far quicker than testing every triangle. */
+  private groundHit(ray: THREE.Ray): THREE.Vector3 | null {
+    const size = this.world!.size;
+    const h = (x: number, z: number) => {
+      const xx = Math.round(x + size / 2);
+      const yy = Math.round(z + size / 2);
+      return xx < 0 || yy < 0 || xx >= size || yy >= size ? -Infinity : Math.max(0, this.heights[yy * size + xx]);
+    };
+    const { origin: o, direction: d } = ray;
+    if (d.y >= -1e-4 && o.y > this.hscale) return null;
+    let t = Math.max(0, (o.y - this.hscale) / -d.y);
+    const end = d.y < 0 ? o.y / -d.y + 2 : size * 3;
+    for (; t < end; t += 0.6) {
+      const y = o.y + d.y * t;
+      const g = h(o.x + d.x * t, o.z + d.z * t);
+      if (g >= y) return new THREE.Vector3(o.x + d.x * t, g, o.z + d.z * t);
+    }
+    return null;
   }
 
   private loop = (): void => {
@@ -717,11 +542,8 @@ export class Viewer {
       const pb = this.creatures.playback;
       if (pb) {
         // The sun follows the recording's own clock.
-        const lit = Math.floor(pb.tick / 3);
-        if (!this.daylight && lit !== this.lastLitTick) {
-          this.lastLitTick = lit;
-          this.applyTimeOfDay(this.world, pb.tick);
-        }
+        if (!this.daylight) this.applyTimeOfDay(this.world, pb.tick);
+        this.shownTick = pb.tick;
         const rep = Math.floor(pb.tick);
         if (rep !== this.lastReported) {
           this.lastReported = rep;
@@ -761,35 +583,88 @@ export class Viewer {
     }
     if (this.animating && !document.hidden) {
       this.time += dt;
-      this.sea.uniforms.uTime.value = this.time;
-      this.sky.uniforms.uTime.value = this.time;
-      if (this.ground) this.ground.uTime.value = this.time;
-      this.clouds?.update(dt);
-      this.flora?.update(dt, this.camera);
-      for (const set of this.rainSets) {
-        const a = set.points.geometry.getAttribute('position') as THREE.BufferAttribute;
-        const arr = a.array as Float32Array;
-        for (let k = 1; k < arr.length; k += 3) {
-          arr[k] -= dt * 70;
-          if (arr[k] < set.bottom) arr[k] += set.top;
-        }
-        a.needsUpdate = true;
+      this.air.uTime.value = this.time;
+      if (this.world) {
+        this.weather.update(dt, this.shownTick, this.world.tick, this.camera);
+        this.vfx.update(this.time);
       }
-      this.animateSmoke(dt);
-      if (this.fires) (this.fires.material as THREE.PointsMaterial).size = 2.6 + Math.sin(performance.now() / 90) * 0.7 + Math.sin(performance.now() / 37) * 0.4;
+      this.flora?.update(dt, this.camera);
+      if (this.flashLight) {
+        const f = this.air.uFlash.value;
+        this.flashLight.position.set(f.x, f.y, f.z);
+        this.flashLight.intensity = f.w * 2600;
+      }
       this.dirty = true;
     }
     if (this.controls.update()) this.dirty = true;
     if (!this.dirty || document.hidden) return;
     this.dirty = false;
-    this.sky.mesh.position.copy(this.camera.position);
-    this.sky.mesh.scale.setScalar(this.camera.far * 0.9);
-    this.renderer.render(this.scene, this.camera);
+    this.keepAbove();
+    this.keepUp(dt);
+    this.sky.position.copy(this.camera.position);
+    this.sky.scale.setScalar(this.camera.far * 0.9);
+    // Depth is most precise when the near plane is no closer than it has to be.
+    const near = Math.max(0.5, this.camera.position.distanceTo(this.controls.target) * 0.03);
+    if (Math.abs(near - this.camera.near) > this.camera.near * 0.1) {
+      this.camera.near = near;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.post) {
+      this.aimHeat(this.post);
+      this.post.render(this.scene, this.camera, this.time);
+    } else this.renderer.render(this.scene, this.camera);
   };
+
+  /** Tell the last pass where on screen the air over fresh lava shimmers. */
+  private aimHeat(post: Post): void {
+    const h = this.vfx.heat;
+    post.heat.w = 0;
+    if (h.w <= 0 || !this.world) return;
+    const p = SPOT.set(h.x, h.y, h.z);
+    const away = p.distanceTo(this.camera.position);
+    p.project(this.camera);
+    if (p.z > 1) return;
+    post.heat.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5, Math.min(0.6, (this.world.stat.volcano.r * 0.9) / away), h.w);
+  }
+
+  /** Hills can stand between the camera and what it circles; lift it over them rather than look at their insides. */
+  private keepAbove(): void {
+    if (!this.world) return;
+    const size = this.world.size;
+    const p = this.camera.position;
+    const cx = Math.round(p.x + size / 2);
+    const cy = Math.round(p.z + size / 2);
+    let ground = 0;
+    for (let y = Math.max(0, cy - 3); y <= Math.min(size - 1, cy + 3); y += 3) {
+      for (let x = Math.max(0, cx - 3); x <= Math.min(size - 1, cx + 3); x += 3) ground = Math.max(ground, this.heights[y * size + x]);
+    }
+    if (p.y >= ground + 3) return;
+    p.y = ground + 3;
+    this.camera.lookAt(this.controls.target);
+  }
+
+  /** If the device falls behind for a while, draw fewer pixels rather than fewer frames. */
+  private keepUp(dt: number): void {
+    const s = this.slow;
+    s.frames++;
+    s.time += dt;
+    if (s.frames < 45) return;
+    if (s.time / s.frames > 1 / 26 && this.sharpness > 0.6) {
+      this.sharpness *= 0.82;
+      this.resize();
+    }
+    s.frames = s.time = 0;
+  }
 
   dispose(): void {
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.resize);
+    this.creatures?.dispose();
+    this.weather.dispose();
+    this.vfx.dispose();
+    this.post?.dispose();
+    this.maps?.dispose();
+    this.terrain?.geometry.dispose();
     this.controls.dispose();
     this.flora?.dispose();
     this.renderer.dispose();

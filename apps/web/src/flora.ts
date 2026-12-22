@@ -33,7 +33,7 @@ interface Budget {
 }
 
 const BUDGET: Record<FloraQuality, Budget> = {
-  low: { far: 2300, farTiles: 2, near: 10, mid: 55, density: 0.6, turf: 34, tufts: 1, sheet: 128, work: 3 },
+  low: { far: 2300, farTiles: 2, near: 18, mid: 90, density: 0.6, turf: 34, tufts: 1, sheet: 128, work: 3 },
   medium: { far: 9000, farTiles: 3, near: 52, mid: 170, density: 1, turf: 85, tufts: 2, sheet: 256, work: 4 },
   high: { far: 30000, farTiles: 4, near: 78, mid: 235, density: 1, turf: 125, tufts: 3, sheet: 256, work: 6 },
 };
