@@ -12,6 +12,7 @@ import './story.css';
 import { restoreScroll, watchWorld } from './live.ts';
 import { GENE_NAMES, Gene, formatWorldDate } from '@genesis/engine';
 import { HUES, OTHER, el, timeChart, type ChartSpec, type Kid, type Pin, type Series } from './charts.ts';
+import { DATA, EVENT_ICONS as ICONS, eraNames, islandLabel, planGenes } from './records.ts';
 
 // ------------------------------------------------------------------ data ---
 interface SpeciesRow {
@@ -51,6 +52,7 @@ interface EventFile {
   type: string;
   significance: number;
   title: string;
+  detail?: Record<string, unknown>;
 }
 interface DayFile {
   date: string;
@@ -60,6 +62,8 @@ interface DayFile {
 /** One saved moment, with the per-world-day rates since the moment before. */
 interface Row extends StatFile {
   era: number;
+  /** Eras that carried the same world on share one island; a restart begins another. */
+  island: number;
   days: number;
   births: number;
   deaths: number;
@@ -70,10 +74,8 @@ interface Row extends StatFile {
   species: SpeciesRow[];
 }
 
-const DATA = `${import.meta.env.BASE_URL}data/`;
 const TICKS_PER_DAY = 144;
 const CAUSES = ['starvation', 'thirst', 'predation', 'old age', 'exposure', 'fire', 'disease'];
-const ICONS: Record<string, string> = { speciation: '🧬', evolution: '🧬', hybrid: '⨯', extinction: '✝', eruption: '🌋', volcano_rumble: '〰', new_era: '✦', genesis: '✦', life_begins: '🌱', wildfire: '🔥', storm: '🌀', drought_start: '☀', drought_end: '🌧', population_boom: '▲', population_decline: '▼' };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 /** Text with **bold** spans, built without ever parsing data as HTML. */
@@ -90,15 +92,20 @@ const worldShort = (tick: number) => formatWorldDate(tick).replace(/ \d\d:\d\d$/
 const list = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const sum = (o: Record<string, number> | undefined) => Object.values(o ?? {}).reduce((a, b) => a + b, 0);
 
-function prepare(stats: StatFile[]): Row[] {
+function prepare(stats: StatFile[], events: EventFile[], currentEra: number): Row[] {
   const rows: Row[] = [];
+  const carriedOn = events.filter((e) => e.type === 'new_era' && e.detail?.continues === true);
   let era = 1;
+  let island = 1;
   stats
     .slice()
     .sort((a, b) => a.version - b.version)
     .forEach((s, k, all) => {
       const prev = all[k - 1];
-      if (prev && s.simTick < prev.simTick) era++;
+      if (prev && s.simTick < prev.simTick) {
+        era++;
+        island++;
+      } else if (prev && carriedOn.some((e) => e.realTime > prev.realTime && e.realTime <= s.realTime)) era++;
       const sameEra = prev && s.simTick >= prev.simTick;
       const days = sameEra ? Math.max(0.01, (s.simTick - prev.simTick) / TICKS_PER_DAY) : 0;
       const c = s.data.census;
@@ -113,8 +120,11 @@ function prepare(stats: StatFile[]): Row[] {
       const rate = (n: number) => (days > 0 ? n / days : 0);
       for (const k2 of Object.keys(causes)) causes[k2] = rate(causes[k2]);
       const species = s.data.species ?? [];
-      rows.push({ ...s, era, days, births: rate(sum(c?.births)), deaths: rate(deaths), causes, mutations: rate(c?.mutations ?? 0), hybrids: rate(c?.hybrids ?? 0), pop: species.length ? species.reduce((a, x) => a + x.population, 0) : (s.data.population ?? 0), species });
+      rows.push({ ...s, era, island, days, births: rate(sum(c?.births)), deaths: rate(deaths), causes, mutations: rate(c?.mutations ?? 0), hybrids: rate(c?.hybrids ?? 0), pop: species.length ? species.reduce((a, x) => a + x.population, 0) : (s.data.population ?? 0), species });
     });
+  // The newest record belongs to the era that exists now; count the earlier ones back from it.
+  const shift = rows.length ? currentEra - rows[rows.length - 1].era : 0;
+  for (const r of rows) r.era = Math.max(1, r.era + shift);
   return rows;
 }
 
@@ -213,9 +223,9 @@ function build(): void {
   const all = kinds();
   const alive = all.filter((k) => !k.extinct);
   const gone = all.filter((k) => k.extinct);
-  const era = last.era;
+  const eras = [...new Set(rows.map((r) => r.era))];
   const pins: Pin[] = events
-    .filter((e) => e.realTime >= first.realTime && e.realTime <= last.realTime && ['extinction', 'speciation', 'evolution', 'hybrid', 'eruption', 'new_era'].includes(e.type))
+    .filter((e) => e.realTime >= first.realTime && e.realTime <= last.realTime && ['extinction', 'speciation', 'evolution', 'hybrid', 'eruption', 'new_era', 'adaptation', 'islet', 'land_bridge'].includes(e.type))
     .map((e) => ({ x: e.realTime, icon: ICONS[e.type] ?? '•', title: e.title }));
 
   // ---- Opening ----
@@ -225,13 +235,13 @@ function build(): void {
   const hero = el(
     'section',
     'st-hero',
-    el('div', 'eyebrow', `Era ${era} · ${worldShort(last.simTick)}`),
+    el('div', 'eyebrow', `${eraNames(eras)} · ${worldShort(last.simTick)}`),
     el('h1', '', headline(last, peak, alive.length, gone.length)),
     rich(
       `In **${one(worldYears)} world years** (${Math.max(1, Math.round((last.realTime - first.realTime) / 86_400_000))} real days) the island has gone from **${int(first.pop)}** creatures to **${int(last.pop)}**, ` +
         `after a high of **${int(peak.pop)}** in ${worldShort(peak.simTick)}. ` +
         (lead ? `The most numerous kind today is the **${lead.name}** (${lead.kind}), ${pct(popOf(last, lead.key) / Math.max(1, last.pop))} of everything alive. ` : '') +
-        (gone.length ? `${gone.length === 1 ? 'One kind has' : `${gone.length} kinds have`} died out: the ${list(gone.map((g) => g.name))}.` : 'No kind has died out yet.'),
+        (gone.length ? `${gone.length === 1 ? 'One kind has' : `${gone.length} kinds have`} died out${gone.length > 6 ? ', most recently' : ':'} the ${list(gone.slice().sort((a, b) => a.last - b.last).slice(gone.length > 6 ? -3 : 0).map((g) => g.name))}.` : 'No kind has died out yet.'),
       'st-lede',
     ),
     el(
@@ -337,6 +347,7 @@ function build(): void {
     chapter(
       3,
       'The land',
+      landGrowth(first, last, inEra),
       rich(
         `Plants cover **${pct(last.data.vegCover)}** of the land (${pct(first.data.vegCover)} at the start). ` +
           (moved[0] && moved[0].d > 0.005 ? `**${moved[0].b}** has spread the most (${pct(landShare(first, moved[0].b))} to ${pct(landShare(last, moved[0].b))} of the land)` : 'The mix of country has barely changed') +
@@ -365,7 +376,7 @@ function build(): void {
 
   // ---- 6. Turning points ----
   const turning = inEra
-    .filter((e) => e.significance >= 4 || ['eruption', 'extinction', 'speciation', 'evolution', 'hybrid'].includes(e.type))
+    .filter((e) => e.significance >= 4 || ['eruption', 'extinction', 'speciation', 'evolution', 'hybrid', 'adaptation', 'islet', 'land_bridge'].includes(e.type))
     .sort((a, b) => a.realTime - b.realTime)
     .slice(-14);
   if (turning.length) {
@@ -399,6 +410,20 @@ function build(): void {
   host.querySelectorAll('.st-chapter, .st-hero').forEach((s) => seen.observe(s));
 }
 
+/** How far the island itself has grown, once it has. */
+function landGrowth(first: Row, last: Row, inEra: EventFile[]): HTMLElement | null {
+  const from = first.data.landCells;
+  const to = last.data.landCells;
+  const islets = inEra.filter((e) => e.type === 'islet').map((e) => String(e.detail?.name ?? '')).filter(Boolean);
+  const began = inEra.find((e) => e.type === 'new_era' && e.detail?.continues === true);
+  if (from === to && !islets.length && !began) return null;
+  return rich(
+    (began ? `In ${worldShort(began.simTick)} the map was widened around the living island, and since then its terrain can grow. ` : '') +
+      (to !== from ? `The island has ${to > from ? 'grown' : 'shrunk'} from **${int(from)}** to **${int(to)}** cells of land (${to > from ? '+' : '−'}${pct(Math.abs(to - from) / Math.max(1, from))}). ` : 'Its area has not changed yet. ') +
+      (islets.length ? `${islets.length === 1 ? 'One islet has' : `${islets.length} islets have`} risen offshore: ${list(islets.slice(-6).map((n) => `**${n}**`))}${islets.length > 6 ? ' most recently' : ''}.` : ''),
+  );
+}
+
 function headline(last: Row, peak: Row, alive: number, gone: number): string {
   const share = last.pop / Math.max(1, peak.pop);
   if (last.pop === 0) return 'The island has fallen silent';
@@ -430,10 +455,10 @@ function evolutionChapter(all: Kind[], choices: Kind[]): HTMLElement {
     const now = genesAt(chosen, at) ?? then;
     board.replaceChildren();
     if (!then || !now) return;
-    for (const g of TRAITS) {
-      if (then[g] === undefined) continue;
-      const a = then[g] / 255;
-      const b = (now[g] ?? then[g]) / 255;
+    for (const g of [...TRAITS, ...planGenes(now)]) {
+      // A gene that did not exist yet when the kind was first recorded started from nothing.
+      const a = (then[g] ?? 0) / 255;
+      const b = (now[g] ?? then[g] ?? 0) / 255;
       const track = el('div', 'st-track');
       const link = el('i', 'link');
       link.style.left = `${Math.min(a, b) * 100}%`;
@@ -457,8 +482,8 @@ function evolutionChapter(all: Kind[], choices: Kind[]): HTMLElement {
     const end = rows[chosen.last].species.find((s) => s.id === chosen.key);
     text.replaceChildren();
     if (!then || !now) return;
-    const moves = TRAITS.filter((g) => then[g] !== undefined)
-      .map((g) => ({ g, d: ((now[g] ?? then[g]) - then[g]) / 2.55 }))
+    const moves = [...TRAITS, ...planGenes(now)]
+      .map((g) => ({ g, d: ((now[g] ?? then[g] ?? 0) - (then[g] ?? 0)) / 2.55 }))
       .sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
     const big = moves.filter((m) => Math.abs(m.d) >= 1).slice(0, 3);
     text.append(
@@ -506,6 +531,12 @@ function evolutionChapter(all: Kind[], choices: Kind[]): HTMLElement {
   );
 }
 
+function link(href: string, text: string): HTMLAnchorElement {
+  const a = el('a', 'textlink', text);
+  a.href = href;
+  return a;
+}
+
 /** When each kind lived, and which kind it came from. */
 function lineageChapter(all: Kind[], first: Row, last: Row): HTMLElement {
   const span = Math.max(1, last.realTime - first.realTime);
@@ -523,7 +554,15 @@ function lineageChapter(all: Kind[], first: Row, last: Row): HTMLElement {
     }
   };
   place(null, 0);
-  for (const k of order) {
+  // With many kinds, keep to the most numerous and the ones that led to them.
+  const drawn = new Set(order);
+  if (order.length > 30) {
+    drawn.clear();
+    for (const k of order.slice().sort((a, b) => b.peak - a.peak).slice(0, 24)) {
+      for (let a: Kind | undefined = k; a && !drawn.has(a); a = all.find((x) => x.key === a!.parent)) drawn.add(a);
+    }
+  }
+  for (const k of order.filter((x) => drawn.has(x))) {
     const depth = (k as Kind & { depth?: number }).depth ?? 0;
     const a = (rows[k.first].realTime - first.realTime) / span;
     const b = (rows[k.last].realTime - first.realTime) / span;
@@ -544,10 +583,11 @@ function lineageChapter(all: Kind[], first: Row, last: Row): HTMLElement {
     'Family tree',
     rich(
       born.length
-        ? `**${born.length}** new ${born.length === 1 ? 'kind has' : 'kinds have'} arisen from the founders: ${list(born.map((k) => `the **${k.name}**`))}. Each bar runs from a kind’s first record to its last.`
+        ? `**${born.length}** new ${born.length === 1 ? 'kind has' : 'kinds have'} arisen from the founders${born.length > 12 ? ', most recently' : ':'} ${list(born.slice().sort((a, b) => a.first - b.first).slice(born.length > 12 ? -3 : 0).map((k) => `the **${k.name}**`))}. Each bar runs from a kind’s first record to its last.`
         : `All **${all.length}** kinds recorded so far are founders. New kinds appear when a population drifts far enough from its ancestors, which takes several world years; when one does, it will branch off here. Each bar runs from a kind’s first record to its last.`,
     ),
     box,
+    el('p', 'note', drawn.size < order.length ? `Showing the 24 most numerous kinds and their ancestors, of ${order.length}. ` : '', 'The ', link('evolution.html', 'Evolution page'), ' has the full tree of life, with every kind’s portrait and what set it apart.'),
   );
 }
 
@@ -583,7 +623,7 @@ function momentPanel(all: Kind[]): void {
       bar.style.background = k.color;
       kindsBox.append(el('div', 'st-kind', el('span', '', k.name), el('div', 'lane', bar), el('b', '', int(n))));
     }
-    const since = i > 0 && rows[i - 1].era === r.era ? rows[i - 1].realTime : r.realTime - 86_400_000;
+    const since = i > 0 && rows[i - 1].island === r.island ? rows[i - 1].realTime : r.realTime - 86_400_000;
     const recent = events
       .filter((e) => e.realTime > since && e.realTime <= r.realTime)
       .sort((a, b) => b.significance - a.significance || b.realTime - a.realTime)
@@ -602,33 +642,34 @@ async function start(): Promise<void> {
   let allRows: Row[];
   try {
     const [stats, ev, days] = await Promise.all([get<StatFile[]>('stats.json'), get<EventFile[]>('events.json'), get<DayFile[]>('days.json').catch(() => [] as DayFile[])]);
-    allRows = prepare(stats);
-    events = ev;
     dayFiles = days.slice().sort((a, b) => a.date.localeCompare(b.date));
+    events = ev;
+    allRows = prepare(stats, ev, dayFiles[dayFiles.length - 1]?.era ?? 1);
   } catch {
     $('st-loading').textContent = 'The island’s records could not be read. They are published with each run; try again shortly.';
     return;
   }
-  const eras = [...new Set(allRows.map((r) => r.era))];
-  let era = eras[eras.length - 1];
+  const groups = [...new Set(allRows.map((r) => r.island))];
+  let island = groups[groups.length - 1];
   const filters = $('st-filters');
-  const choose = (e: number) => {
-    era = e;
-    rows = allRows.filter((r) => r.era === era);
+  const choose = (n: number) => {
+    island = n;
+    rows = allRows.filter((r) => r.island === island);
     // The story starts when life does: skip any record of the bare island before it was seeded.
     const alive = rows.findIndex((r) => r.pop > 0);
     if (alive > 0) rows = rows.slice(alive);
     filters.replaceChildren();
-    if (eras.length > 1) {
-      for (const x of eras) {
-        const b = el('button', `chip${x === era ? ' on' : ''}`, x === eras[eras.length - 1] ? `Era ${x} · the island today` : `Era ${x} · the earlier island`);
+    if (groups.length > 1) {
+      for (const x of groups) {
+        const b = el('button', `chip${x === island ? ' on' : ''}`, islandLabel([...new Set(allRows.filter((r) => r.island === x).map((r) => r.era))], x === groups[groups.length - 1]));
+        b.setAttribute('aria-pressed', String(x === island));
         b.addEventListener('click', () => choose(x));
         filters.append(b);
       }
     }
     build();
   };
-  choose(era);
+  choose(island);
   restoreScroll();
   watchWorld(DATA);
 

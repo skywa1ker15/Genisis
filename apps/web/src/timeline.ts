@@ -7,6 +7,7 @@ import './style.css';
 import './pages.css';
 import './timeline.css';
 import { restoreScroll, watchWorld } from './live.ts';
+import { DATA, islands, mapShift } from './records.ts';
 
 interface Day {
   date: string;
@@ -30,7 +31,6 @@ interface Day {
   highlights: { title: string; significance: number; type: string }[];
 }
 
-const DATA = `${import.meta.env.BASE_URL}data/`;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('tl-canvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
@@ -77,11 +77,18 @@ function ago(ms: number): string {
 const fmtDate = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 
 // ----------------------------------------------------------------- drawing ---
-function sizeCanvas(img: HTMLImageElement): void {
-  if (canvas.width !== img.naturalWidth) {
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-  }
+/** Say so when the picture needs a word of explanation: a new era, or nothing to compare with. */
+function note(cur: Day, inset: boolean): void {
+  const i = days.indexOf(cur);
+  const before = i > 0 ? days[i - 1] : null;
+  const changed = before && eraOf(before) !== eraOf(cur);
+  const parts: string[] = [];
+  if (changed && sameIsland(before, cur)) parts.push(`Era ${eraOf(cur)} began: the same island, animals and calendar, on a larger map.`);
+  else if (changed) parts.push(`Era ${eraOf(cur)} began: a new island, so nothing here follows from the day before.`);
+  if (inset) parts.push(`Drawn on era ${eraOf(cur)}’s smaller map; the plain sea around it was not part of the world yet.`);
+  if (mode !== 'day' && !before) parts.push('This is the first picture, so there is no earlier one to set beside it.');
+  $('tl-note').textContent = parts.join(' ');
+  $('tl-note').hidden = !parts.length;
 }
 
 function tag(text: string, side: 'left' | 'right'): void {
@@ -98,10 +105,10 @@ function tag(text: string, side: 'left' | 'right'): void {
 }
 
 /** Greenness of every pixel, lightly blurred so single creatures do not show as change. */
-function greenness(img: HTMLImageElement): Float32Array {
+function greenness(img: HTMLImageElement | HTMLCanvasElement): Float32Array {
   const c = document.createElement('canvas');
-  c.width = img.naturalWidth;
-  c.height = img.naturalHeight;
+  c.width = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  c.height = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
   const g = c.getContext('2d')!;
   g.drawImage(img, 0, 0);
   const { data, width, height } = g.getImageData(0, 0, c.width, c.height);
@@ -128,17 +135,52 @@ function greenness(img: HTMLImageElement): Float32Array {
   return out;
 }
 
+/** The eras that share one unbroken history with this day's. */
+let groups: number[][] = [];
+const eraOf = (d: Day) => d.era ?? 1;
+const groupOf = (d: Day) => groups.find((g) => g.includes(eraOf(d))) ?? [eraOf(d)];
+const sameIsland = (a: Day, b: Day) => groupOf(a) === groupOf(b);
+
+/**
+ * A later era can carry the same island on over a larger map. Every picture of
+ * that island is laid out on its largest map, so the land stays put from day to
+ * day instead of jumping in size.
+ */
+const framed = new Map<HTMLImageElement, HTMLCanvasElement>();
+async function frame(day: Day): Promise<{ pic: HTMLImageElement | HTMLCanvasElement; size: number; inset: boolean }> {
+  const img = await load(day.image!);
+  const last = days.filter((d) => d.image && sameIsland(d, day)).pop()!;
+  const size = last === day ? img.naturalWidth : (await load(last.image!)).naturalWidth;
+  if (img.naturalWidth >= size) return { pic: img, size: img.naturalWidth, inset: false };
+  let c = framed.get(img);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = c.height = size;
+    const g = c.getContext('2d')!;
+    // The older map ends in open sea: carry its colour out to the edge.
+    const o = Math.round(mapShift(img.naturalWidth, size));
+    g.drawImage(img, 0, 0, 1, 1, 0, 0, size, size);
+    g.drawImage(img, o, o);
+    framed.set(img, c);
+    // Large bitmaps add up on a phone: keep only the latest few.
+    if (framed.size > 4) framed.delete(framed.keys().next().value!);
+  }
+  return { pic: c, size, inset: true };
+}
+
 let drawToken = 0;
 async function draw(): Promise<void> {
   const token = ++drawToken;
   $('tl-empty').hidden = frames.length > 0;
   if (!frames.length) return;
   const cur = days[frames[pos]];
-  const prev = pos > 0 ? days[frames[pos - 1]] : null;
-  const img = await load(cur.image!);
-  const before = prev && mode !== 'day' ? await load(prev.image!) : null;
+  const prev = pos > 0 && sameIsland(days[frames[pos - 1]], cur) ? days[frames[pos - 1]] : null;
+  const now = await frame(cur);
+  const before = prev && mode !== 'day' ? (await frame(prev)).pic : null;
   if (token !== drawToken) return;
-  sizeCanvas(img);
+  const img = now.pic;
+  if (canvas.width !== now.size) canvas.width = canvas.height = now.size;
+  note(cur, now.inset);
   split.hidden = mode !== 'compare' || !before;
   $('tl-legend').hidden = mode !== 'changes' || !before;
 
@@ -190,7 +232,7 @@ function renderSide(): void {
   const di = frames.length ? frames[pos] : days.length - 1;
   const cur = days[di];
   if (!cur) return;
-  const prev = di > 0 ? days[di - 1] : null;
+  const prev = di > 0 && sameIsland(days[di - 1], cur) ? days[di - 1] : null;
   const int = (n: number) => Math.round(n).toLocaleString();
   const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
   $('tl-cards').replaceChildren(
@@ -330,6 +372,7 @@ async function boot(): Promise<void> {
       fetch(`${DATA}head.json`, { cache: 'no-cache' }).then((r) => (r.ok ? (r.json() as Promise<{ lastRunAt: number }>) : null)),
     ]);
     days = d;
+    groups = islands(days.map((x) => ({ era: eraOf(x), first: x.simTick, last: x.simTick })));
     frames = days.flatMap((day, i) => (day.image ? [i] : []));
     range.max = String(Math.max(0, frames.length - 1));
     const last = days[days.length - 1];

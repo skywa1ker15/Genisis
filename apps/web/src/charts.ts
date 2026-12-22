@@ -84,6 +84,28 @@ export interface Chart {
   mark: (i: number) => void;
 }
 
+/** Where pins would pile up, the rarer sort keeps its place and speaks for its neighbours too. */
+function roomFor(pins: Pin[], xOf: (t: number) => number): Pin[] {
+  const often = (p: Pin) => pins.filter((q) => q.icon === p.icon).length;
+  const kept: Pin[] = [];
+  for (const p of pins.map((q) => ({ q, n: often(q) })).sort((a, b) => a.n - b.n).map((a) => a.q)) {
+    const near = kept.find((k) => Math.abs(xOf(k.x) - xOf(p.x)) < 13);
+    if (!near) kept.push({ ...p });
+    else if (near.title.split('\n').length < 6) near.title += `\n${p.title}`;
+  }
+  return kept;
+}
+
+/** Three to six round values between two limits, for grid lines people can read. */
+function roundSteps(lo: number, hi: number): number[] {
+  const rough = (hi - lo) / 4;
+  const unit = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * unit).find((k) => k >= rough) ?? 10 * unit;
+  const out: number[] = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + step * 1e-6; k++) out.push(k * step || 0); // never minus zero
+  return out;
+}
+
 export function timeChart(spec: ChartSpec): Chart {
   const wrap = el('div', 'st-chart');
   const legend = el('div', 'st-legend');
@@ -136,14 +158,19 @@ export function timeChart(spec: ChartSpec): Chart {
     xOf = (t) => m.l + (n > 1 ? (t - x0) / (x1 - x0) : 0.5) * iw;
     yOf = (v) => m.t + ih - ((v - lo) / (top - lo)) * ih;
     const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img' });
-    for (let k = 0; k <= 3; k++) {
-      const v = lo + ((top - lo) * k) / 3;
+    root.append(svg('line', { x1: m.l, x2: W - m.r, y1: yOf(lo), y2: yOf(lo), class: 'axis' }));
+    let said = '';
+    for (const v of roundSteps(lo, top)) {
       const y = yOf(v);
-      root.append(svg('line', { x1: m.l, x2: W - m.r, y1: y, y2: y, class: k === 0 ? 'axis' : 'grid' }));
+      if (spec.fmt(v) === said) continue; // small ranges can round to the same words
+      said = spec.fmt(v);
+      if (v !== lo) root.append(svg('line', { x1: m.l, x2: W - m.r, y1: y, y2: y, class: 'grid' }));
       const t = svg('text', { x: m.l - 8, y: y + 4, class: 'tick', 'text-anchor': 'end' });
       t.textContent = spec.fmt(v);
       root.append(t);
     }
+    // Where values fall either side of nothing, show where nothing is.
+    if (lo < 0 && top > 0) root.append(svg('line', { x1: m.l, x2: W - m.r, y1: yOf(0), y2: yOf(0), class: 'axis' }));
     const inRange = spec.ticks.filter((t) => t.x >= x0 && t.x <= x1);
     const every = Math.max(1, Math.ceil(inRange.length / Math.max(2, Math.floor(iw / 76))));
     inRange.forEach((t, k) => {
@@ -188,8 +215,7 @@ export function timeChart(spec: ChartSpec): Chart {
         root.append(svg('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', opacity: shown(k) }));
       });
     }
-    for (const p of spec.pins ?? []) {
-      if (p.x < x0 || p.x > x1) continue;
+    for (const p of roomFor((spec.pins ?? []).filter((q) => q.x >= x0 && q.x <= x1), xOf)) {
       const x = xOf(p.x);
       root.append(svg('line', { x1: x, x2: x, y1: 20, y2: m.t + ih, class: 'pinline' }));
       const g = svg('text', { x, y: 15, class: 'pin', 'text-anchor': 'middle' });

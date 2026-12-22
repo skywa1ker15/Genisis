@@ -27,12 +27,13 @@ The workflow **Daily island** (`.github/workflows/island.yml`) runs about three 
 4. Saves everything back to `world-data` as a single commit, so the branch never grows without bound.
 5. Builds the static app and publishes it, with the world data, to GitHub Pages.
 
-Nothing outside GitHub is used: no database, no API key, no AI. The site has two views:
+Nothing outside GitHub is used: no database, no API key, no AI. The site has five pages:
 
 - **3D island** (`/`) — the full viewer: terrain, forests, weather, and creatures replaying the last stretch of the latest run.
 - **History** (`/history.html`) — every simulated day on record. The runner files a full record at the end of each world day (animals by kind, births and deaths by cause, plants, food chain, climate, resources, land and events) under `history/` on the `world-data` branch, one gzipped file per world year plus an index; records are only ever added. The page charts the trends, opens any recorded day in full and compares any two days.
+- **Evolution** (`/evolution.html`) — the tree of life: every kind on a time axis, branching from its parent, with a portrait drawn from its genes, its ancestry and what set it apart gene by gene. Below it, milestones (the first swimmers, flyers and long necks, marked only once the simulation records them), how average traits have drifted, and how the island has grown. Lineages come from `data/species.json` and land from `data/geology.json`, both written from the checkpoint on every run.
 - **Chronicle** (`/story.html`) — the island's story in chapters, written by fixed rules from the same records.
-- **Timeline** (`/timeline.html`) — every day's picture with a timelapse, a before/after divider, a map of where plants grew or were lost, daily statistics and that day's notable events.
+- **Pictures** (`/timeline.html`) — every day's picture with a timelapse, a before/after divider, a map of where plants grew or were lost, daily statistics and that day's notable events.
 
 Run the same thing locally:
 

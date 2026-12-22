@@ -137,7 +137,6 @@ a.btn { text-decoration: none; }
 .species { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .species:last-child { border-bottom: 0; }
 .species-head { display: flex; align-items: center; gap: 10px; }
-.swatch { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12); }
 .species-name { font-weight: 650; font-size: 15.5px; }
 .species-kind { color: var(--muted); font-size: 12.5px; }
 .species-pop { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
@@ -231,3 +230,29 @@ button.event:hover { background: var(--fill); }
   .hud .brand { letter-spacing: 0.08em; }
   .hud .icon-btn { width: 36px; height: 36px; }
 }
+
+/* ---- Pages menu, portraits and the way to the tree of life ---- */
+.page-menu { position: fixed; top: calc(60px + var(--safe-t)); right: 14px; z-index: 30; width: min(288px, calc(100vw - 28px)); padding: 6px; border-radius: var(--r-lg); border: 1px solid var(--line-strong); background: rgba(16, 22, 30, 0.96); box-shadow: var(--shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); animation: rise 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.page-menu a { display: flex; align-items: center; gap: var(--s-3); padding: 9px 10px; border-radius: var(--r-md); color: var(--text); text-decoration: none; }
+.page-menu a:hover { background: var(--fill); }
+.page-menu a:focus-visible, .tree-link:focus-visible, a.mini:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.page-menu .mi { width: 24px; text-align: center; font-size: 17px; color: var(--accent); flex: none; }
+.page-menu b { display: block; font-size: var(--fs-md); font-weight: 600; }
+.page-menu small { color: var(--muted); font-size: var(--fs-xs); }
+
+.species-pic { flex: none; width: 62px; height: 44px; border-radius: var(--r-md); background: radial-gradient(circle at 50% 30%, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03)); display: grid; place-items: center; overflow: hidden; }
+.species-pic .portrait { width: 100%; height: 100%; }
+.extinct .species-pic { filter: grayscale(0.85); opacity: 0.6; }
+.species-head > div:not(.species-pop) { min-width: 0; }
+.cell-text { flex: 1; min-width: 0; }
+.lineage.plan { color: #9ccbe8; }
+.species-actions { flex-wrap: wrap; }
+a.mini { color: inherit; text-decoration: none; }
+.tree-link { display: flex; align-items: center; gap: var(--s-3); padding: 11px 14px; margin: 2px 0 var(--s-3); border-radius: var(--r-md); border: 1px solid rgba(232, 180, 90, 0.35); background: rgba(232, 180, 90, 0.08); color: var(--text); text-decoration: none; }
+.tree-link:hover { background: rgba(232, 180, 90, 0.14); }
+.tree-link b { display: block; font-size: var(--fs-md); }
+.tree-link small { color: var(--muted); font-size: var(--fs-xs); }
+.tree-link .go { margin-left: auto; color: var(--accent); font-size: 18px; }
+.link-stack { display: grid; gap: var(--s-2); }
+@media (max-width: 680px) { .page-menu { top: calc(56px + var(--safe-t)); } }
+@media (prefers-reduced-motion: reduce) { .page-menu { animation: none; } }

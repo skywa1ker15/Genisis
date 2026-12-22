@@ -43,6 +43,7 @@ import {
 import { renderPng } from './render.ts';
 import { WorldStore } from './store.ts';
 import { HistoryStore, addCensus, recordsFromRuns } from './history.ts';
+import { writeExtras } from './site-extras.ts';
 import type { SqlExecutor } from './sql.ts';
 
 const HOUR = 3_600_000;
@@ -505,6 +506,7 @@ export function writeSite(stateDir: string, site: string): void {
   writeFileSync(join(site, 'runs.json'), JSON.stringify(store.runs().reverse()));
   writeFileSync(join(site, 'days.json'), JSON.stringify(store.days()));
   for (const f of readdirSync(join(stateDir, 'days'))) if (f.endsWith('.png')) copyFileSync(join(stateDir, 'days', f), join(site, 'days', f));
+  writeExtras(stateDir, site);
   // The day-by-day history, as it is kept.
   if (existsSync(store.p('history/index.json'))) {
     mkdirSync(join(site, 'history'), { recursive: true });

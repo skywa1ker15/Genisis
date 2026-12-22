@@ -13,8 +13,11 @@ import './pages.css';
 import './history.css';
 import { DAYS_PER_YEAR, GENE_NAMES, Gene, dayLabel, type DayRecord, type DaySpecies } from '@genesis/engine';
 import { HUES, OTHER, el, hideTip, timeChart, type Chart, type ChartSpec, type Kid, type Series } from './charts.ts';
+import { DATA, EVENT_ICONS as ICONS, PLAN_GENES, eraNames, getJson, islandLabel, islands, mapShift, planGenes } from './records.ts';
 
 // ------------------------------------------------------------------ data ---
+/** A day's record and the era whose map its positions refer to. */
+type Rec = DayRecord & { era: number };
 interface YearEntry {
   era: number;
   year: number;
@@ -49,13 +52,11 @@ interface Picture {
   image: string | null;
 }
 
-const DATA = `${import.meta.env.BASE_URL}data/`;
 /** Years of daily records read at once; older years are read when asked for. */
 const YEARS_AT_ONCE = 40;
 const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'];
 const DIETS = ['Plant-eaters', 'Plants and meat', 'Meat-eaters'];
 const WATER = ['Ocean', 'Lake', 'River', 'Coral reef'];
-const ICONS: Record<string, string> = { speciation: '🧬', evolution: '🧬', hybrid: '⨯', extinction: '✝', eruption: '🌋', volcano_rumble: '〰', new_era: '✦', genesis: '✦', life_begins: '🌱', wildfire: '🔥', storm: '🌀', drought_start: '☀', drought_end: '🌧', population_boom: '▲', population_decline: '▼', new_year: '◷', census: '≡', season: '❋' };
 const TRAITS: number[] = [Gene.Size, Gene.Speed, Gene.Sense, Gene.Diet, Gene.Fertility, Gene.Care, Gene.Aggression, Gene.Social, Gene.Lifespan, Gene.Caution, Gene.Armor, Gene.Tail, Gene.Crest, Gene.Learning, Gene.Choosiness, Gene.Mutability];
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -70,21 +71,13 @@ const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const perDay = (r: DayRecord, n: number) => n / Math.max(1, r.span);
 const landShare = (r: DayRecord, n: number | undefined) => (n === undefined ? NaN : n / Math.max(1, r.land.cells));
 
-async function getJson<T>(path: string): Promise<T> {
-  const r = await fetch(`${DATA}${path}?t=${Math.floor(Date.now() / 60_000)}`);
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
-  const bytes = new Uint8Array(await r.arrayBuffer());
-  // Year files are gzipped; a server may or may not have unpacked them on the way.
-  const zipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
-  const text = zipped ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : new TextDecoder().decode(bytes);
-  return JSON.parse(text) as T;
-}
-
 let index: Index;
+/** The eras of the island being shown: more than one when a later era carried the same world on. */
+let chain: number[] = [];
 let pictures: Picture[] = [];
-const yearCache = new Map<string, { records: number; days: DayRecord[] }>();
-/** Every record read for the chosen era, oldest first. */
-let days: DayRecord[] = [];
+const yearCache = new Map<string, { records: number; days: Rec[] }>();
+/** Every record read for the chosen island, oldest first. */
+let days: Rec[] = [];
 let colors = new Map<number, string>();
 let names = new Map<number, string>();
 let extraYears = 0;
@@ -111,15 +104,18 @@ function writeHash(): void {
   history.replaceState(null, '', `#${q}`);
 }
 
+const allIslands = () => islands(index.years);
+
 async function loadEra(): Promise<void> {
-  const years = index.years.filter((y) => y.era === state.era);
+  chain = allIslands().find((c) => c.includes(state.era)) ?? [state.era];
+  const years = index.years.filter((y) => chain.includes(y.era));
   const wanted = years.slice(-(YEARS_AT_ONCE + extraYears));
   await Promise.all(
     wanted.map(async (y) => {
       const hit = yearCache.get(y.file);
       if (hit && hit.records === y.records) return;
       const chunk = await getJson<{ days: DayRecord[] }>(`history/${y.file}`);
-      yearCache.set(y.file, { records: y.records, days: chunk.days });
+      yearCache.set(y.file, { records: y.records, days: chunk.days.map((d) => ({ ...d, era: y.era })) });
     }),
   );
   days = wanted.flatMap((y) => yearCache.get(y.file)?.days ?? []);
@@ -179,7 +175,7 @@ function hbar(share: number, color: string): HTMLElement {
   return el('div', 'hbar', fill);
 }
 const dayHead = (r: DayRecord): [string, string] => [dayLabel(r.tick), `${realDate(r.at)}${r.snap ? ' · run snapshot' : ''}`];
-function ticksFor(rows: DayRecord[]): { x: number; label: string }[] {
+function ticksFor(rows: Rec[]): { x: number; label: string }[] {
   const out: { x: number; label: string }[] = [];
   const first = rows[0].day;
   const last = rows[rows.length - 1].day;
@@ -199,13 +195,45 @@ function openDay(day: number): void {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+/** One entry per world year. A year in which a new era took over is filed in two parts: put them together. */
+function yearTotals(): YearEntry[] {
+  const out: YearEntry[] = [];
+  for (const y of index.years.filter((e) => chain.includes(e.era))) {
+    const a = out[out.length - 1];
+    if (!a || a.year !== y.year) {
+      out.push(y);
+      continue;
+    }
+    const records = a.records + y.records;
+    const mean = (f: (e: YearEntry) => number) => (f(a) * a.records + f(y) * y.records) / records;
+    out[out.length - 1] = {
+      ...y,
+      records,
+      first: a.first,
+      daily: a.daily && y.daily,
+      births: a.births + y.births,
+      deaths: a.deaths + y.deaths,
+      arose: a.arose + y.arose,
+      lost: a.lost + y.lost,
+      popMin: Math.min(a.popMin, y.popMin),
+      popMax: Math.max(a.popMax, y.popMax),
+      vegCover: mean((e) => e.vegCover),
+      temp: mean((e) => e.temp),
+    };
+  }
+  return out;
+}
+/** What to say at the first record of an era that carried this island on. */
+const handoverText = (r: Rec) => `Era ${r.era} begins: the same animals on a larger map`;
+const mapSize = (era: number) => index.sizes?.[String(era)];
+
 // ----------------------------------------------------------------- trends ---
 function viewOverview(main: HTMLElement): void {
   const last = days[days.length - 1];
   const prev = days[days.length - 2] ?? last;
   const rows = state.win === 0 ? days : days.filter((d) => d.day > last.day - state.win);
   const first = rows[0];
-  const eraYears = index.years.filter((y) => y.era === state.era);
+  const eraYears = yearTotals();
 
   main.append(
     el(
@@ -285,6 +313,8 @@ function viewOverview(main: HTMLElement): void {
     ...r.lost.map((id) => ({ x: r.day, icon: ICONS.extinction, title: `The ${nameOf(id)} died out` })),
     ...r.arose.map((id) => ({ x: r.day, icon: ICONS.speciation, title: `The ${nameOf(id)} arose` })),
     ...(i > 0 && (r.land.eruptions ?? 0) > (rows[i - 1].land.eruptions ?? 0) ? [{ x: r.day, icon: ICONS.eruption, title: 'The volcano erupted' }] : []),
+    ...(i > 0 && rows[i - 1].era !== r.era ? [{ x: r.day, icon: ICONS.new_era, title: handoverText(r) }] : []),
+    ...r.events.filter((e) => ['adaptation', 'islet', 'land_bridge'].includes(e.type)).map((e) => ({ x: r.day, icon: ICONS[e.type], title: e.title })),
   ]);
   const bands: [number, number][] = [];
   rows.forEach((r, i) => {
@@ -298,7 +328,7 @@ function viewOverview(main: HTMLElement): void {
   main.append(
     section(
       'Animals',
-      'Each band is one kind of creature. Marks along the top are kinds arising, dying out and eruptions. Click any chart to open that day.',
+      'Each band is one kind of creature. Marks along the top are kinds arising and dying out, new body plans, eruptions and new land. Click any chart to open that day.',
       el('h3', '', 'Creatures alive, by kind'),
       mk({ kind: 'stack', series: popSeries, fmt: int, pins, focusable: true, height: 280 }),
       el(
@@ -338,7 +368,7 @@ function viewOverview(main: HTMLElement): void {
   main.append(
     section(
       'Evolution',
-      'Drift is how far a kind’s average genes have moved from its founders (0–255 per gene). Copying errors are genes changed in newborns.',
+      'Drift is how far a kind’s average genes have moved from its founders (0–255 per gene). Copying errors are genes changed in newborns. The Evolution page shows the whole tree of life.',
       el(
         'div',
         'pair',
@@ -353,6 +383,7 @@ function viewOverview(main: HTMLElement): void {
   const topB = landBiomes.map((x) => ({ ...x, n: sum(rows.map((r) => share(r, x.k))) })).sort((a, b) => b.n - a.n).slice(0, 7);
   const biomeSeries: Series[] = topB.map((x, n) => ({ name: x.b, color: HUES[n], values: rows.map((r) => share(r, x.k)) }));
   biomeSeries.push({ name: 'Everything else', color: OTHER, values: rows.map((r) => Math.max(0, 1 - sum(topB.map((x) => share(r, x.k))))) });
+  const grew = rows.some((r) => r.land.cells !== rows[0].land.cells);
   const hasVolcano = rows.some((r) => r.land.pressure !== undefined);
   main.append(
     section(
@@ -370,6 +401,8 @@ function viewOverview(main: HTMLElement): void {
         el('div', '', el('h3', '', 'Water and soil (0–255)'), mk({ kind: 'lines', series: [line('Soil moisture', HUES[0], (r) => r.res.moisture), line('Soil quality', HUES[3], (r) => r.res.soil)], fmt: one, height: 210, zeroBased: false, bands })),
         hasVolcano ? el('div', '', el('h3', '', 'Pressure under the volcano'), mk({ kind: 'lines', series: [line('Pressure', HUES[7], (r) => r.land.pressure ?? 0)], fmt: one, height: 210 })) : null,
       ),
+      grew ? el('h3', '', 'Size of the island, in cells of land') : null,
+      grew ? mk({ kind: 'lines', series: [line('Land', HUES[3], (r) => r.land.cells)], fmt: int, height: 210, zeroBased: false, pins: pins.filter((p) => [ICONS.islet, ICONS.land_bridge, ICONS.new_era, ICONS.eruption].includes(p.icon)) }) : null,
       el('h3', '', 'What the land is made of'),
       mk({ kind: 'stack', series: biomeSeries, fmt: pct, focusable: true, height: 260, whole: true }),
     ),
@@ -415,8 +448,8 @@ function viewOverview(main: HTMLElement): void {
 
 /** The largest swings and the rarest events, each a button that opens its day. */
 function turningPoints(): HTMLElement {
-  const found: { icon: string; title: string; r: DayRecord }[] = [];
-  const by = (f: (r: DayRecord, p: DayRecord | null) => number, pool = days) => pool.reduce<{ r: DayRecord; v: number } | null>((best, r, i) => {
+  const found: { icon: string; title: string; r: Rec }[] = [];
+  const by = (f: (r: Rec, p: Rec | null) => number, pool = days) => pool.reduce<{ r: Rec; v: number } | null>((best, r, i) => {
     const v = f(r, i > 0 ? pool[i - 1] : null);
     return Number.isFinite(v) && (!best || v > best.v) ? { r, v } : best;
   }, null);
@@ -439,9 +472,14 @@ function turningPoints(): HTMLElement {
     for (const id of r.lost) found.push({ icon: ICONS.extinction, title: `The ${nameOf(id)} died out`, r });
     for (const id of r.arose) found.push({ icon: ICONS.speciation, title: `The ${nameOf(id)} arose`, r });
     if (i > 0 && (r.land.eruptions ?? 0) > (days[i - 1].land.eruptions ?? 0)) found.push({ icon: ICONS.eruption, title: 'The volcano erupted', r });
+    if (i > 0 && days[i - 1].era !== r.era) found.push({ icon: ICONS.new_era, title: handoverText(r), r });
+    for (const e of r.events) if (['adaptation', 'islet', 'land_bridge'].includes(e.type)) found.push({ icon: ICONS[e.type], title: e.title, r });
   });
+  // The records first, then the newest events: a long history has more of these than fit.
+  const extremes = found.filter((f) => !Object.values(ICONS).includes(f.icon) || ['▲', '▼'].includes(f.icon));
+  const marks = found.filter((f) => !extremes.includes(f)).sort((a, b) => b.r.day - a.r.day);
   const list = el('ol', 'turns');
-  for (const f of found.slice(0, 18)) {
+  for (const f of [...extremes, ...marks].slice(0, 18)) {
     const b = el('button', 'turn', el('span', 'turn-icon', f.icon), el('span', 'turn-body', el('b', '', f.title), el('small', '', `${dayLabel(f.r.tick)}${f.r.snap ? ' (by this run snapshot)' : ''}`)));
     b.addEventListener('click', () => openDay(f.r.day));
     list.append(el('li', '', b));
@@ -450,7 +488,7 @@ function turningPoints(): HTMLElement {
 }
 
 // ------------------------------------------------------------- day by day ---
-function dayPicker(current: DayRecord, onPick: (day: number) => void, label: string): HTMLElement {
+function dayPicker(current: Rec, onPick: (day: number) => void, label: string): HTMLElement {
   const years = [...new Set(days.map((d) => Math.floor((d.day - 1) / DAYS_PER_YEAR) + 1))];
   const year = Math.floor((current.day - 1) / DAYS_PER_YEAR) + 1;
   const ySel = el('select', 'select');
@@ -503,12 +541,14 @@ function viewDay(main: HTMLElement): void {
     render();
   });
   main.append(
-    el('div', 'day-head', el('div', '', el('div', 'label', `Era ${state.era} · record ${i + 1} of ${days.length}`), el('h1', '', dayLabel(r.tick)), el('p', 'note', `${realDate(r.at)} · ${SEASONS[r.climate.season]}${r.climate.drought ? ' · drought' : ''}`))),
+    el('div', 'day-head', el('div', '', el('div', 'label', `Era ${r.era} · record ${i + 1} of ${days.length}`), el('h1', '', dayLabel(r.tick)), el('p', 'note', `${realDate(r.at)} · ${SEASONS[r.climate.season]}${r.climate.drought ? ' · drought' : ''}`))),
     el('div', 'day-nav', prevB, range, nextB, dayPicker(r, (d) => openDay(d), 'Go to'), latest, cmp),
     yearStrip(r),
   );
   if (r.snap) main.append(el('p', 'callout', `This record comes from the snapshot saved at a run, before daily tracking began. Its births, deaths and events cover ${r.span} days, and a few measures were not being recorded yet.`));
   else if (r.partial) main.append(el('p', 'callout', 'Daily tracking began partway through this day, so its births and deaths miss the first hours.'));
+
+  if (p && p.era !== r.era) main.append(el('p', 'callout', `Era ${r.era} began here. The same animals, plants and land carried on, but on a map ${mapNote(p, r)}, so the count of open sea is not comparable with the day before.`));
 
   const since = p ? (r.day - p.day === 1 ? 'since the day before' : `since day ${((p.day - 1) % DAYS_PER_YEAR) + 1} (${r.day - p.day} days earlier)`) : '';
   const d = (now: number, before: number | undefined, fmt: (n: number) => string, suffix = '') => (p && before !== undefined ? el('span', '', delta(now - before, fmt, suffix), ` ${since}`) : null);
@@ -528,7 +568,9 @@ function viewDay(main: HTMLElement): void {
   // Animals
   const moved = (s: DaySpecies) => {
     const b = p?.species.find((x) => x.id === s.id);
-    return b && b.pop > 0 && s.pop > 0 ? Math.hypot(s.x - b.x, s.y - b.y) : NaN;
+    // An earlier, smaller map sits inside the present one: compare places, not raw coordinates.
+    const off = p ? mapShift(mapSize(p.era), mapSize(r.era)) : 0;
+    return b && b.pop > 0 && s.pop > 0 ? Math.hypot(s.x - b.x - off, s.y - b.y - off) : NaN;
   };
   const blocks = Math.max(1, r.land.cells / 256);
   main.append(
@@ -614,13 +656,17 @@ function viewDay(main: HTMLElement): void {
   for (const e of r.events) ev.append(el('li', '', el('span', 'turn-icon', ICONS[e.type] ?? '•'), e.title));
   main.append(section(r.span > 1 ? `What happened in these ${r.span} days` : 'What happened that day', null, r.events.length ? ev : el('p', 'note', 'Nothing out of the ordinary was noted.')));
 }
+const mapNote = (a: Rec, b: Rec) => {
+  const [from, to] = [mapSize(a.era), mapSize(b.era)];
+  return from && to ? `${int(to)} cells across instead of ${int(from)}` : 'of a different size';
+};
 const kv = (k: string, v: string) => el('div', 'kv-row', el('span', '', k), el('b', '', v));
 
 /** One year as a strip of days, coloured by the day's change in population. Click a day to open it. */
-function yearStrip(current: DayRecord): HTMLElement {
+function yearStrip(current: Rec): HTMLElement {
   const year = Math.floor((current.day - 1) / DAYS_PER_YEAR) + 1;
   const inYear = new Map(days.filter((d) => Math.floor((d.day - 1) / DAYS_PER_YEAR) + 1 === year).map((d) => [d.day, d]));
-  const change = (d: DayRecord) => {
+  const change = (d: Rec) => {
     const k = days.indexOf(d);
     return k > 0 ? (d.pop - days[k - 1].pop) / Math.max(1, d.day - days[k - 1].day) : 0;
   };
@@ -655,11 +701,12 @@ function yearStrip(current: DayRecord): HTMLElement {
 }
 
 /** Where each kind's population is centred, on that day's picture of the island when there is one. */
-function whereMap(r: DayRecord, p: DayRecord | null): HTMLElement {
-  const size = index.sizes?.[String(state.era)];
+function whereMap(r: Rec, p: Rec | null): HTMLElement {
+  const size = mapSize(r.era);
+  const off = p ? mapShift(mapSize(p.era), size) : 0;
   if (!size) return el('p', 'note', 'The map size of this island was not recorded.');
   const date = new Date(r.at).toISOString().slice(0, 10);
-  const pic = pictures.filter((d) => d.image && d.date <= date && (d.era ?? 1) === state.era).pop();
+  const pic = pictures.filter((d) => d.image && d.date <= date && (d.era ?? 1) === r.era).pop();
   const box = el('div', 'where');
   if (pic?.image) {
     const img = el('img');
@@ -670,7 +717,8 @@ function whereMap(r: DayRecord, p: DayRecord | null): HTMLElement {
   }
   for (const s of r.species) {
     if (s.pop === 0) continue;
-    const b = p?.species.find((x) => x.id === s.id && x.pop > 0);
+    const was = p?.species.find((x) => x.id === s.id && x.pop > 0);
+    const b = was && { x: was.x + off, y: was.y + off };
     if (b && (b.x !== s.x || b.y !== s.y)) {
       const trail = el('i', 'trail');
       const dx = ((s.x - b.x) / size) * 100;
@@ -709,10 +757,10 @@ function traitBoard(r: DayRecord, p: DayRecord | null): HTMLElement {
       chips.append(c);
     }
     const board = el('div', 'bars tight');
-    for (const g of TRAITS) {
+    for (const g of [...TRAITS, ...planGenes(s.genes)]) {
       if (s.genes[g] === undefined) continue;
       const v = s.genes[g] / 2.55;
-      const ch = b ? (s.genes[g] - b.genes[g]) / 2.55 : 0;
+      const ch = b ? (s.genes[g] - (b.genes[g] ?? 0)) / 2.55 : 0;
       board.append(el('div', 'bar-row', el('span', '', GENE_NAMES[g]), hbar(v / 100, colorOf(s.id)), el('b', '', `${v.toFixed(0)}${Math.abs(ch) >= 0.5 ? ` (${ch > 0 ? '+' : '−'}${Math.abs(ch).toFixed(0)})` : ''}`)));
     }
     wrap.replaceChildren(chips, board);
@@ -746,7 +794,7 @@ function viewCompare(main: HTMLElement): void {
     presets.append(c);
   }
   main.append(
-    el('div', 'day-head', el('div', '', el('div', 'label', `Era ${state.era} · ${int(B.day - A.day)} days apart`), el('h1', '', `${dayLabel(A.tick)} → ${dayLabel(B.tick)}`))),
+    el('div', 'day-head', el('div', '', el('div', 'label', `${eraNames(A.era === B.era ? [A.era] : [A.era, B.era])} · ${int(B.day - A.day)} days apart`), el('h1', '', `${dayLabel(A.tick)} → ${dayLabel(B.tick)}`))),
     el('div', 'day-nav', dayPicker(A, (d) => set(d, B.day), 'From'), dayPicker(B, (d) => set(A.day, d), 'To')),
     presets,
   );
@@ -755,6 +803,7 @@ function viewCompare(main: HTMLElement): void {
     return;
   }
 
+  if (A.era !== B.era) main.append(el('p', 'callout', `Era ${B.era} began in between: the same world carried on, on a map ${mapNote(A, B)}. Animals and land compare directly; the count of open sea does not.`));
   const between = days.slice(lo + 1, hi + 1);
   main.append(
     el(
@@ -832,7 +881,7 @@ function viewCompare(main: HTMLElement): void {
     const rows: Kid[][] = [];
     for (const s of both) {
       const a = A.species.find((x) => x.id === s.id)!;
-      const moves = TRAITS.filter((g) => s.genes[g] !== undefined && a.genes[g] !== undefined).map((g) => ({ g, d: (s.genes[g] - a.genes[g]) / 2.55 })).sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).filter((m) => Math.abs(m.d) >= 0.5).slice(0, 4);
+      const moves = [...TRAITS, ...PLAN_GENES.map((p) => p.gene)].filter((g) => s.genes[g] !== undefined).map((g) => ({ g, d: (s.genes[g] - (a.genes[g] ?? 0)) / 2.55 })).sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).filter((m) => Math.abs(m.d) >= 0.5).slice(0, 4);
       rows.push([swatch(s.id, s.name), `${a.gen} → ${s.gen}`, `${a.drift.toFixed(1)} → ${s.drift.toFixed(1)}`, moves.length ? moves.map((m) => `${GENE_NAMES[m.g]} ${m.d > 0 ? '+' : '−'}${Math.abs(m.d).toFixed(0)}`).join(', ') : 'no trait moved by a point']);
     }
     main.append(section('How each kind evolved in between', 'Average genes on a scale of 100; only the traits that moved most are listed.', table(['Kind', 'Generation', 'Drift from founders', 'Largest trait changes'], rows, 'wide-last')));
@@ -867,14 +916,16 @@ function render(): void {
     b.classList.toggle('on', on);
     b.setAttribute('aria-selected', String(on));
   }
-  const eras = [...new Set(index.years.map((y) => y.era))];
+  const groups = allIslands();
   const eraBox = $('hi-eras');
   eraBox.replaceChildren();
-  if (eras.length > 1) {
-    for (const e of eras) {
-      const b = el('button', `chip${e === state.era ? ' on' : ''}`, e === index.era ? `Era ${e} · the island today` : `Era ${e} · the earlier island`);
+  if (groups.length > 1) {
+    for (const g of groups) {
+      const on = g.includes(state.era);
+      const b = el('button', `chip${on ? ' on' : ''}`, islandLabel(g, g.includes(index.era)));
+      b.setAttribute('aria-pressed', String(on));
       b.addEventListener('click', async () => {
-        state.era = e;
+        state.era = g[g.length - 1];
         state.day = state.a = state.b = state.kind = null;
         extraYears = 0;
         await loadEra();

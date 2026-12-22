@@ -23,6 +23,8 @@ import {
 } from '@genesis/engine';
 import { ApiError, STATIC, api, type EventRow, type Head, type StatRow } from './api.ts';
 import type { Playback } from './creatures.ts';
+import { coatColour, portraitSvg } from './portrait.ts';
+import { EVENT_ICONS, planGenes } from './records.ts';
 import { Viewer, type Quality } from './viewer.ts';
 
 // ---------------------------------------------------------------- helpers ---
@@ -97,11 +99,7 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => req
 async function boot(): Promise<void> {
   // The offline shell is only built for the root-hosted app; the static GitHub Pages build refreshes daily and skips it.
   if (!STATIC && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
-  if (STATIC) {
-    $('timeline-link').hidden = false;
-    $('story-link').hidden = false;
-    $('history-link').hidden = false;
-  }
+  if (STATIC) $('menu-btn').hidden = false;
   wireChrome();
   const params = new URLSearchParams(location.search);
   if (params.has('daylight')) daylight = true;
@@ -367,9 +365,10 @@ function showOrganism(slot: number, live: boolean): void {
     h(
       'div',
       { class: 'cell-top' },
+      h('span', { class: 'species-pic' }, portraitSvg(info.genes)),
       h(
         'div',
-        {},
+        { class: 'cell-text' },
         h('div', { class: 'cell-title' }, `${info.speciesName} #${info.id}`),
         h('div', { class: 'cell-sub' }, `${info.sex}, ${info.adult ? 'adult' : 'young'} · ${info.ageDays} of about ${info.lifespanDays} days · generation ${info.generation}, ${parents}`),
         h('div', { class: 'cell-sub' }, `Now: ${state.toLowerCase()}`),
@@ -393,6 +392,7 @@ function showOrganism(slot: number, live: boolean): void {
         info.genes[Gene.Armor] > 110 ? 'armoured' : '',
         info.genes[Gene.Crest] > 150 ? 'tall-crested' : '',
         info.genes[Gene.Tail] > 170 ? 'long-tailed' : '',
+        planNote(info.genes).replace('Body: ', 'has '),
       ]
         .filter(Boolean)
         .join(' · '),
@@ -403,6 +403,22 @@ function showOrganism(slot: number, live: boolean): void {
 }
 
 // ------------------------------------------------------------------ life ---
+/** What a genome's fins, wings or neck let it do, in words; empty for a plain walker. */
+function planNote(genes: ArrayLike<number>): string {
+  const step = (g: number, words: [string, string, string]) => {
+    const v = genes[g] ?? 0;
+    return v < 40 ? '' : v < 90 ? words[0] : v < 150 ? words[1] : words[2];
+  };
+  const parts = [
+    step(Gene.Swim, ['feet beginning to web', 'webbed feet and a finned tail', 'the fins and streamlined body of a swimmer']),
+    step(Gene.Wing, ['skin folds along the forelimbs', 'small wings', 'broad wings']),
+    step(Gene.Neck, ['a lengthening neck', 'a long neck', 'a towering neck and long legs']),
+  ].filter(Boolean);
+  if (!parts.length) return '';
+  const text = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  return `Body: ${text}`;
+}
+
 function skillChip(label: string, v: number): HTMLElement {
   const bar = h('i', {});
   bar.style.width = `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
@@ -415,11 +431,6 @@ function lineage(sp: SpeciesStats, all: SpeciesStats[]): HTMLElement | null {
   if (sp.hybridOf) return h('div', { class: 'lineage hybrid' }, '⨯ Hybrid of ', h('b', {}, name(sp.hybridOf[0])), ' and ', h('b', {}, name(sp.hybridOf[1])));
   if (sp.parent !== null) return h('div', { class: 'lineage' }, '↳ Descended from ', h('b', {}, name(sp.parent)));
   return h('div', { class: 'lineage founder' }, '◆ One of the founding kinds');
-}
-
-function speciesColour(sp: SpeciesStats): string {
-  const p = sp.genes[Gene.Pattern] / 255;
-  return `hsl(${Math.round((sp.genes[Gene.Hue] / 255) * 360)} ${Math.round((0.3 + 0.35 * (1 - p)) * 100)}% ${Math.round((0.26 + 0.38 * p) * 100)}%)`;
 }
 
 function sparkline(values: number[], colour: string): SVGSVGElement {
@@ -450,9 +461,11 @@ async function renderLife(body: HTMLElement): Promise<void> {
   const living = all.filter((s) => s.population > 0).sort((a, b) => b.population - a.population);
   const gone = all.filter((s) => s.population === 0);
   const out: Child[] = [
+    STATIC && !preview ? h('a', { class: 'tree-link', href: 'evolution.html' }, h('span', { 'aria-hidden': 'true' }, '🧬'), h('span', {}, h('b', {}, 'Tree of life'), h('small', {}, `All ${all.length} kinds so far, and how each one changed`)), h('span', { class: 'go', 'aria-hidden': 'true' }, '›')) : null,
     h('p', {}, `${w.life.alive.toLocaleString()} creatures of ${living.length} ${living.length === 1 ? 'kind' : 'kinds'}. Every one is an individual; numbers change only through births and deaths.`),
   ];
   const cards = new Map<number, HTMLElement>();
+  const PLAN_LABELS: Record<number, string> = { [Gene.Swim]: 'Swimming', [Gene.Wing]: 'Wings', [Gene.Neck]: 'Neck' };
   const trait = (label: string, gene: number, sp: SpeciesStats) => {
     const fill = h('b', {});
     fill.style.width = `${Math.round((sp.genes[gene] / 255) * 100)}%`;
@@ -483,17 +496,14 @@ async function renderLife(body: HTMLElement): Promise<void> {
       h(
         'div',
         { class: 'species-head' },
-        (() => {
-          const sw = h('span', { class: 'swatch' });
-          sw.style.background = speciesColour(sp);
-          return sw;
-        })(),
+        h('span', { class: 'species-pic' }, portraitSvg(sp.genes)),
         h('div', {}, h('div', { class: 'species-name' }, sp.name), h('div', { class: 'species-kind' }, sp.kind)),
         h('div', { class: 'species-pop' }, h('b', {}, sp.population.toLocaleString()), h('span', {}, `${sp.juveniles.toLocaleString()} young`)),
       ),
       h('div', { class: 'species-note' }, `Eats ${dietWord(sp.genes[Gene.Diet]).toLowerCase()} · litters of up to ${litter} · generation ${sp.maxGeneration} · first recorded ${formatWorldDate(info.originTick).split(' (')[0]}`),
       lineage(sp, all),
-      h('div', { class: 'traits' }, trait('Size', Gene.Size, sp), trait('Speed', Gene.Speed, sp), trait('Senses', Gene.Sense, sp), trait('Fertility', Gene.Fertility, sp), trait('Parental care', Gene.Care, sp), trait('Sociality', Gene.Social, sp), trait('Armour', Gene.Armor, sp), trait('Tail', Gene.Tail, sp), trait('Crest', Gene.Crest, sp), trait('Learning', Gene.Learning, sp), trait('Choosiness', Gene.Choosiness, sp), trait('Mutability', Gene.Mutability, sp)),
+      planNote(sp.genes) ? h('div', { class: 'lineage plan' }, planNote(sp.genes)) : null,
+      h('div', { class: 'traits' }, trait('Size', Gene.Size, sp), trait('Speed', Gene.Speed, sp), trait('Senses', Gene.Sense, sp), trait('Fertility', Gene.Fertility, sp), trait('Parental care', Gene.Care, sp), trait('Sociality', Gene.Social, sp), trait('Armour', Gene.Armor, sp), trait('Tail', Gene.Tail, sp), trait('Crest', Gene.Crest, sp), trait('Learning', Gene.Learning, sp), trait('Choosiness', Gene.Choosiness, sp), trait('Mutability', Gene.Mutability, sp), ...planGenes(sp.genes).map((g) => trait(PLAN_LABELS[g], g, sp))),
       h(
         'div',
         { class: 'skills' },
@@ -503,7 +513,7 @@ async function renderLife(body: HTMLElement): Promise<void> {
       ),
       trend,
       census,
-      h('div', { class: 'species-actions' }, show, where),
+      h('div', { class: 'species-actions' }, show, where, STATIC && !preview ? h('a', { class: 'mini', href: `evolution.html#kind=${sp.id}` }, 'Family tree') : null),
     );
     card.dataset.trend = String(sp.id);
     cards.set(sp.id, card);
@@ -512,19 +522,23 @@ async function renderLife(body: HTMLElement): Promise<void> {
     (card as HTMLElement & { _census?: HTMLElement })._census = census;
   }
   if (gone.length) {
-    out.push(h('h3', {}, 'Extinct'));
-    for (const sp of gone) {
+    out.push(h('h3', {}, `Extinct · ${gone.length}`));
+    // The newest losses; the rest are on the tree of life (and any kind the journal points to is always shown).
+    const died = (sp: SpeciesStats) => w.species.find((x) => x.id === sp.id)?.extinctTick ?? 0;
+    const recent = gone.sort((a, b) => died(b) - died(a)).filter((sp, k) => k < 12 || sp.id === lifeFocus);
+    for (const sp of recent) {
       const info = w.species.find((x) => x.id === sp.id)!;
       const years = info.extinctTick != null ? ((info.extinctTick - info.originTick) / (TICKS_PER_DAY * DAYS_PER_YEAR)).toFixed(1) : '?';
       const card = h(
         'div',
         { class: 'species extinct' },
-        h('div', { class: 'species-head' }, h('div', {}, h('div', { class: 'species-name' }, sp.name), h('div', { class: 'species-kind' }, sp.kind)), h('div', { class: 'species-pop' }, h('b', {}, '0'), h('span', {}, `peak ${info.peak.toLocaleString()}`))),
+        h('div', { class: 'species-head' }, h('span', { class: 'species-pic' }, portraitSvg(sp.genes)), h('div', {}, h('div', { class: 'species-name' }, sp.name), h('div', { class: 'species-kind' }, sp.kind)), h('div', { class: 'species-pop' }, h('b', {}, '0'), h('span', {}, `peak ${info.peak.toLocaleString()}`))),
         h('div', { class: 'species-note' }, info.extinctTick != null ? `Died out on ${formatWorldDate(info.extinctTick).split(' (')[0]} after ${years} years.` : 'No living members.'),
       );
       cards.set(sp.id, card);
       out.push(card);
     }
+    if (recent.length < gone.length) out.push(h('p', {}, `And ${gone.length - recent.length} more that died out earlier.`));
   }
   body.replaceChildren(...(out.filter(Boolean) as Node[]));
   if (lifeFocus != null) {
@@ -540,7 +554,7 @@ async function renderLife(body: HTMLElement): Promise<void> {
       const card = cards.get(sp.id) as (HTMLElement & { _trend?: HTMLElement; _census?: HTMLElement }) | undefined;
       if (!card) continue;
       const series = rows.map((r) => r.data.species?.find((x) => x.id === sp.id)?.population).filter((v): v is number => v != null);
-      if (series.length >= 3) card._trend?.append(sparkline(series, speciesColour(sp)));
+      if (series.length >= 3) card._trend?.append(sparkline(series, coatColour(sp.genes)));
       const latest = stats[0]?.data.census;
       if (latest && card._census) {
         const born = latest.births[String(sp.id)] ?? 0;
@@ -560,6 +574,7 @@ function wireChrome(): void {
     const b = (e.target as HTMLElement).closest('button[data-tab]') as HTMLElement | null;
     if (b) openTab(b.dataset.tab!);
   });
+  wireMenu();
   $('sheet-close').addEventListener('click', () => openTab('world'));
   $('daylight-btn').addEventListener('click', () => setDaylight(!daylight));
   $('play-btn').addEventListener('click', () => {
@@ -568,6 +583,28 @@ function wireChrome(): void {
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void poll();
+  });
+}
+
+/** The other pages live behind one button, so the header fits the narrowest phones. */
+function wireMenu(): void {
+  const button = $('menu-btn');
+  const menu = $('page-menu');
+  const set = (open: boolean) => {
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+  };
+  button.addEventListener('click', () => {
+    set(menu.hidden);
+    if (!menu.hidden) menu.querySelector('a')?.focus({ preventScroll: true });
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!menu.hidden && !menu.contains(e.target as Node) && !button.contains(e.target as Node)) set(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || menu.hidden) return;
+    set(false);
+    button.focus();
   });
 }
 
@@ -622,27 +659,6 @@ async function refreshJournalBadge(): Promise<void> {
     /* badge is best-effort */
   }
 }
-
-/** A small glyph per kind of event, so the chronicle can be scanned at a glance. */
-const EVENT_ICONS: Record<string, string> = {
-  speciation: '🧬',
-  evolution: '🧬',
-  hybrid: '⨯',
-  extinction: '✝',
-  eruption: '🌋',
-  volcano_rumble: '〰',
-  new_era: '✦',
-  wildfire: '🔥',
-  storm: '🌀',
-  drought_start: '☀',
-  drought_end: '🌧',
-  recovery: '🌱',
-  life_begins: '🌱',
-  season: '◐',
-  new_year: '◎',
-  census: '#',
-  genesis: '✦',
-};
 
 function eventRow(e: EventRow): HTMLElement {
   const located = e.x != null && e.y != null;
@@ -725,6 +741,26 @@ const BIOME_COLOR: Record<string, string> = {
   Forest: '#2e6a2c', Taiga: '#2f5a44', Rainforest: '#1f7a33', Wetland: '#55784e', Tundra: '#8c8f72', 'Bare rock': '#7c7770', 'Snow and ice': '#e6ecef',
 };
 
+/** How the island has grown since its terrain began to move, and what grows in the shallows. */
+function growthRows(w: World, row: (label: string, value: string, sub?: string) => HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const geo = w.geo;
+  if (geo) {
+    const change = geo.landCells - geo.foundedLand;
+    out.push(row('Growth so far', change === 0 ? 'None yet' : `${change > 0 ? '+' : '−'}${Math.abs(change).toLocaleString()}`, `cells, ${((Math.abs(change) / Math.max(1, geo.foundedLand)) * 100).toFixed(1)}% ${change < 0 ? 'less' : 'more'} than the ${geo.foundedLand.toLocaleString()} it was founded with`));
+    const islets = geo.forms.filter((f) => f.kind === 'islet');
+    const names = islets.map((f) => f.name).filter(Boolean) as string[];
+    out.push(row('Islets offshore', islets.length ? String(islets.length) : 'None yet', names.length ? names.slice(-6).join(', ') : undefined));
+    const rising = geo.forms.filter((f) => f.grown < 1).length;
+    out.push(row('Land still rising', rising ? `${rising} ${rising === 1 ? 'place' : 'places'}` : 'Nowhere at present'));
+  }
+  const shallow = w.stat.shallow;
+  let planted = 0;
+  for (let k = 0; k < shallow.length; k++) if (w.vegetation[shallow[k]] > 0) planted++;
+  if (planted > 0) out.push(row('Sea plants', `${((planted / shallow.length) * 100).toFixed(1)}% of the shallows`, `${planted.toLocaleString()} cells of shallow sea`));
+  return out;
+}
+
 async function renderEnvironment(body: HTMLElement): Promise<void> {
   if (!world) return;
   const s = computeStats(world);
@@ -738,6 +774,9 @@ async function renderEnvironment(body: HTMLElement): Promise<void> {
     row('Rainfall regime', s.drought ? 'Drought' : 'Normal'),
     row('Storms in progress', String(s.activeStorms)),
     row('Wildfires burning', s.activeFires ? `${s.activeFires} (${s.burningCells.toLocaleString()} cells)` : 'None'),
+    h('h3', {}, 'The island'),
+    row('Size', `${s.landCells.toLocaleString()} cells`, `of a map ${world.size.toLocaleString()} × ${world.size.toLocaleString()} cells`),
+    ...growthRows(world, row),
     h('h3', {}, 'Land'),
     row('Vegetated land', `${(s.vegCover * 100).toFixed(1)}%`, 'land carrying meaningful plant cover'),
     row('Mean soil moisture', pct(s.meanMoisture)),
@@ -823,7 +862,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       out.push(
         h('div', { class: 'row' }, h('div', {}, 'Last advanced', h('small', {}, fmtReal(head.lastRunAt ?? head.createdAt))), h('b', {}, ago(head.lastRunAt ?? head.createdAt))),
         h('div', { class: 'row' }, h('div', {}, 'World version'), h('b', {}, String(head.version))),
-        h('div', { class: 'row' }, h('div', {}, 'World began', h('small', {}, `${world?.size ?? head.size} × ${world?.size ?? head.size} cells`)), h('b', {}, fmtReal(head.genesisAt))),
+        h('div', { class: 'row' }, h('div', {}, 'This island began', h('small', {}, `the map is now ${world?.size ?? head.size} × ${world?.size ?? head.size} cells`)), h('b', {}, fmtReal(head.genesisAt))),
       );
     }
     const runsBox = h('div', {});
@@ -831,7 +870,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       await api.logout().catch(() => {});
       location.reload();
     }, true);
-    if (STATIC) out.push(h('h3', {}, 'Recent runs'), runsBox, h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily timeline'), h('a', { class: 'btn ghost', href: 'history.html' }, 'Explore the day-by-day history'), h('a', { class: 'btn ghost', href: 'story.html' }, 'Read the chronicle'));
+    if (STATIC) out.push(h('h3', {}, 'Recent runs'), runsBox, h('h3', {}, 'More about the island'), h('div', { class: 'link-stack' }, h('a', { class: 'btn ghost', href: 'evolution.html' }, 'See the tree of life'), h('a', { class: 'btn ghost', href: 'history.html' }, 'Explore the day-by-day history'), h('a', { class: 'btn ghost', href: 'timeline.html' }, 'Open the daily pictures'), h('a', { class: 'btn ghost', href: 'story.html' }, 'Read the chronicle')));
     else out.push(h('h3', {}, 'Recent cloud runs'), runsBox, h('h3', {}, 'Account'), signOut);
     api
       .runs()
@@ -845,7 +884,15 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       })
       .catch(() => runsBox.append(h('div', { class: 'empty' }, 'Run history is unavailable right now.')));
   }
-  out.push(h('h3', {}, 'About'), h('p', {}, 'GENESIS · phase 3: an evolving island. Creatures mutate, interbreed, learn from experience and from each other, and split into new kinds; a volcano reshapes the land. Construction and civilisation arrive in later phases.'));
+  const grows = !!world?.geo;
+  out.push(
+    h('h3', {}, 'About'),
+    h(
+      'p',
+      {},
+      `GENESIS · an evolving island. Creatures mutate, interbreed, learn from experience and from each other, and split into new kinds; ${grows ? 'some lineages can take to the water, the air or the treetops. A volcano, rivers and rising sea floor reshape the land, and the island grows.' : 'a volcano reshapes the land.'} Everything you see comes from the simulation's own records.`,
+    ),
+  );
   body.replaceChildren(...(out.filter(Boolean) as Node[]));
 }
 

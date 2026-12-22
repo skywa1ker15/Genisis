@@ -30,6 +30,8 @@ body.page { overflow: auto; height: auto; min-height: 100%; overscroll-behavior:
 .page button.chip:disabled { opacity: 0.45; cursor: default; }
 .chips.wrap { flex-wrap: wrap; }
 
+.textlink { color: var(--accent); text-underline-offset: 3px; }
+
 /* Type */
 .label, .page .eyebrow { font-size: var(--fs-xs); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 .page .eyebrow { color: var(--accent); }
@@ -55,6 +57,7 @@ body.page { overflow: auto; height: auto; min-height: 100%; overscroll-behavior:
 
 /* Tables */
 .table-wrap { overflow-x: auto; scrollbar-width: thin; }
+.pair + .table-wrap { margin-top: var(--s-4); }
 .data-table { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .data-table th, .data-table td { padding: 9px var(--s-3); text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
 .data-table tbody tr:last-child td { border-bottom: 0; }
@@ -125,5 +128,9 @@ button.st-key:hover { background: var(--fill); }
   .page-title { flex-basis: 50%; text-align: right; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tile .v { font-size: 20px; }
+}
+@media (max-width: 420px) {
+  .page-nav { gap: 1px; }
+  .page-nav a { padding: 7px 4px; font-size: var(--fs-xs); }
 }
 @media (prefers-reduced-motion: reduce) { .turn { transition: none; } }

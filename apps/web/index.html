@@ -23,11 +23,16 @@
         <div id="world-sub" class="world-sub"></div>
       </div>
       <button id="play-btn" class="icon-btn" hidden title="Pause or play the recording" aria-label="Pause or play the recording">❚❚</button>
-      <a id="timeline-link" class="icon-btn" hidden href="timeline.html" title="Daily timeline" aria-label="Open the daily timeline">▦</a>
-      <a id="history-link" class="icon-btn" hidden href="history.html" title="History: every recorded day" aria-label="Open the day-by-day history">∿</a>
-      <a id="story-link" class="icon-btn" hidden href="story.html" title="Chronicle: the island's story in charts" aria-label="Open the chronicle">✎</a>
+      <button id="menu-btn" class="icon-btn" hidden aria-expanded="false" aria-controls="page-menu" title="Evolution, history, pictures, chronicle" aria-label="More about the island">☰</button>
       <button id="daylight-btn" class="icon-btn" aria-pressed="false" title="Daylight view" aria-label="Toggle daylight view">☀</button>
     </header>
+
+    <nav id="page-menu" class="page-menu" hidden aria-label="Pages">
+      <a href="evolution.html"><span class="mi" aria-hidden="true">🧬</span><span><b>Evolution</b><small>Tree of life, changing traits, new land</small></span></a>
+      <a href="history.html"><span class="mi" aria-hidden="true">∿</span><span><b>History</b><small>Every recorded day</small></span></a>
+      <a href="timeline.html"><span class="mi" aria-hidden="true">▦</span><span><b>Pictures</b><small>The island from above, day by day</small></span></a>
+      <a href="story.html"><span class="mi" aria-hidden="true">✎</span><span><b>Chronicle</b><small>The story so far, in chapters</small></span></a>
+    </nav>
 
     <div id="banner" class="banner" hidden></div>
 
