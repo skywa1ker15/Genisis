@@ -65,6 +65,7 @@ export function encodeSnapshot(world: World): Uint8Array {
     ['cache.food', bytesOf(world.cache.foodMap)],
     ['cache.low', bytesOf(world.cache.lowFoodMap)],
     ['cache.prey', bytesOf(world.cache.preyMap)],
+    ['cache.sea', bytesOf(world.cache.seaMap)],
     ...[...world.cache.maleMap].sort((a, b) => a[0] - b[0]).map(([id, m]): [string, Uint8Array] => [`cache.male.${id}`, bytesOf(m)]),
   ];
   const header: Header = {
@@ -187,6 +188,9 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     world.cache.foodMap.set(new Float32Array(food));
     world.cache.lowFoodMap.set(new Float32Array(low));
     world.cache.preyMap.set(new Float32Array(prey));
+    // Absent before sea plants existed: it fills at the next day's refresh.
+    const sea = aligned('cache.sea');
+    if (sea) world.cache.seaMap.set(new Float32Array(sea));
     for (const [name] of sec) {
       if (!name.startsWith('cache.male.')) continue;
       world.cache.maleMap.set(Number(name.slice(11)), new Uint16Array(aligned(name)!));

@@ -2,6 +2,7 @@
 import { worldDate } from './core.ts';
 import { SEA_LEVEL, Water } from './worldgen.ts';
 import { seasonalOffset, temperatureAt } from './environment.ts';
+import { visibleAct } from './life.ts';
 import { capacity, type World } from './world.ts';
 import { ACT_NAMES, GENES, Gene, describeGenome, geneticDistance } from './organisms.ts';
 
@@ -247,7 +248,7 @@ export function describeOrganism(world: World, slot: number): OrganismInfo | nul
     lifespanDays: Math.round(L.lifespan[slot] / 144),
     adult: L.age[slot] >= L.maturity[slot],
     generation: L.gen[slot],
-    activity: ACT_NAMES[L.act[slot]] ?? 'Idle',
+    activity: ACT_NAMES[visibleAct(world, slot)] ?? 'Idle',
     forageSkill: Math.round((L.forage[slot] / 255) * 100),
     huntSkill: Math.round((L.hunt[slot] / 255) * 100),
     wariness: Math.round((L.wary[slot] / 255) * 100),

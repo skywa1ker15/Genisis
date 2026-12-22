@@ -7,6 +7,7 @@
  */
 import type { World } from './world.ts';
 import { GENES, Gene } from './organisms.ts';
+import { visibleAct } from './life.ts';
 
 export const REPLAY_FRAMES = 48;
 export const REPLAY_INTERVAL = 5;
@@ -92,7 +93,7 @@ export class ReplayRecorder {
       x[s] = Math.round(L.x[s] * REPLAY_SCALE);
       y[s] = Math.round(L.y[s] * REPLAY_SCALE);
       const same = s < this.lastIds.length && this.lastIds[s] === id;
-      act[s] = L.act[s] | (same ? 0 : REPLAY_NEW);
+      act[s] = visibleAct(world, s) | (same ? 0 : REPLAY_NEW);
       if (!same) {
         const o = s * GENES;
         const grown = Math.min(255, Math.round((L.age[s] / Math.max(1, L.maturity[s])) * 255));

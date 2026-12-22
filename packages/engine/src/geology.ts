@@ -11,7 +11,7 @@ import { DAYS_PER_YEAR, Rng, TICKS_PER_DAY, fbm, hash2, smoothstep, valueNoise }
 import { SEA_LEVEL, SHALLOW_DEPTH, Water, generateStaticWorld, reliefMap, type StaticWorld } from './worldgen.ts';
 import { RELIEF_NODES, eachNode, reliefNodes, wearNodes, type ReliefMap } from './relief.ts';
 import { capacity, restingMoisture, tempSuit, type World } from './world.ts';
-import { newLifeCache, refreshMaps } from './life.ts';
+import { canEnter, newLifeCache, refreshMaps } from './life.ts';
 import { inventName } from './organisms.ts';
 import { regionName } from './describe.ts';
 
@@ -270,7 +270,7 @@ export function lavaToSea(world: World, reach: number): boolean {
 // ----------------------------------------------------- the ground changes ---
 
 /** Swap in new terrain and settle everything that lived on, burned on or grew on a cell whose nature changed. */
-function settle(world: World, was: Uint8Array, wasHeight: Float32Array | null, stat: StaticWorld): void {
+function settle(world: World, was: Uint8Array, stat: StaticWorld): void {
   const { size, seed, life: L } = world;
   const n = size * size;
   world.stat = stat;
@@ -278,6 +278,8 @@ function settle(world: World, was: Uint8Array, wasHeight: Float32Array | null, s
   for (let i = 0; i < n; i++) {
     const a = was[i];
     const b = water[i];
+    // Water plants die where the bed has sunk out of the light.
+    if (b === Water.Ocean && stat.height[i] <= SEA_LEVEL - SHALLOW_DEPTH) world.vegetation[i] = 0;
     if (a === b) continue;
     world.vegetation[i] = 0;
     world.carrion[i] = 0;
@@ -294,17 +296,13 @@ function settle(world: World, was: Uint8Array, wasHeight: Float32Array | null, s
     }
   }
 
-  // Creatures on ground that went under scramble to the nearest dry land.
+  // Creatures caught out of their depth scramble to the nearest dry land; swimmers and flyers carry on.
   const dry = (x: number, y: number) => x >= 0 && y >= 0 && x < size && y < size && (water[y * size + x] === Water.Land || water[y * size + x] === Water.River);
   for (let s = 0; s < L.count; s++) {
     if (L.id[s] === 0) continue;
     const x = L.x[s] | 0;
     const y = L.y[s] | 0;
-    const i = y * size + x;
-    if (water[i] === was[i]) {
-      // A swimmer stays where it is unless the shallows under it have sunk away.
-      if (water[i] !== Water.Ocean || !wasHeight || stat.height[i] > SEA_LEVEL - SHALLOW_DEPTH || wasHeight[i] <= SEA_LEVEL - SHALLOW_DEPTH) continue;
-    } else if (water[i] === Water.Land || water[i] === Water.River) continue;
+    if (canEnter(world, s, L.x[s], L.y[s])) continue;
     let bx = -1;
     let by = -1;
     let bestD = Infinity;
@@ -492,7 +490,7 @@ export function geologyDaily(world: World): void {
   geo.revision++;
   const stat = generateStaticWorld(world.seed, world.size, geo);
   geo.landCells = stat.land.length;
-  settle(world, old.water, old.height, stat);
+  settle(world, old.water, stat);
   watchIslets(world, true);
   if (day % REPORT_DAYS === 0) report(world, geo);
 }
@@ -617,7 +615,7 @@ export function expandWorld(world: World, size: number): World {
   world.geo = geo;
   world.cache = newLifeCache(size);
   world.cache.tOffset = tOffset;
-  settle(world, was, null, generateStaticWorld(world.seed, size, geo));
+  settle(world, was, generateStaticWorld(world.seed, size, geo));
   geo.landCells = world.stat.land.length;
   geo.reported.land = geo.landCells;
   watchIslets(world, false);

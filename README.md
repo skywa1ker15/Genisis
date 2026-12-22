@@ -58,7 +58,19 @@ The terrain itself is never stored. Both the runner and the viewer rebuild it fr
 
 ### Evolution
 
-Every birth copies the parents' genes with occasional errors (the rate is itself a gene). Kinds whose populations drift far from their founders evolve into a new kind; a population that drifts on its own in one part of the island splits off. Females that are not choosy may mate with a different but related kind: distinct parents found a named hybrid kind, close sister kinds merge back. Creatures also learn in life (foraging and hunting skill, wariness after escapes, where water was found) and pass some of it to their young.
+Every birth copies the parents' genes with occasional errors (the rate is itself a gene). Nothing about the outcome is scripted: a trait spreads only if the animals that carry it leave more young. Creatures also learn in life (foraging and hunting skill, wariness after escapes, where water was found) and pass some of it to their young.
+
+Three limb genes open different ways of living. The first steps help a little, and each has its price:
+
+| Gene | Early on | Fully developed | Price |
+|---|---|---|---|
+| Swimming | Better feeding on marshy ground, quicker river crossings, wading for pondweed and seagrass at the edge | Crosses and grazes the shallows, drinks salt water, bears young at sea, at last swims the open sea | Slower and clumsier on land, poorer grazing there, energy |
+| Wings | Warmth, longer leaps from hunters, a reach into the lower branches | Real flight over water and fire, food in the canopy, a wider view | Only for light, lightly armoured bodies; energy, slower running, a gut that gets less from plants |
+| Neck | Reaches a little higher | Browses the closed canopy whatever its size | Energy, poorer grazing on short turf, easier for hunters to see and seize |
+
+Limb genes mutate more often and in larger steps than the others (a few master genes shape a whole limb), but every step still has to pay its way. Animals with very different limbs do not court each other. Water plants grow in the shallow sea and the shallow edges of lakes, and settle bare beds by themselves.
+
+New kinds are recognised from populations, never from single animals. A kind that has drifted far from its founders has evolved into a new kind; part of a kind splits off when it has changed on its own in one region, on a small island, or by taking to a different body plan. Changes of temperament alone count for less than changes of body or diet. Females that are not choosy may mate with a different but related kind: distinct parents found a named hybrid kind, close sister kinds merge back. When a kind first becomes a swimmer, a flyer or long-necked, the chronicle records it as an adaptation.
 
 On its first run, if the `CLOUDFLARE_API_TOKEN` secret is still set, the workflow carries over the world kept by the older Cloudflare runner (same seed, clock, chronicle and statistics) instead of starting a new one. After that the secret is never used by the island again.
 
