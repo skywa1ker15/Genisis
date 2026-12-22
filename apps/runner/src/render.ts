@@ -30,6 +30,7 @@ const COL = {
   ash: hex(0x4a4541),
   reef: hex(0x3fc7c0),
   coral: hex(0xe7877a),
+  seagrass: hex(0x2f7a5c),
   savanna: hex(0xc2b25a),
   mangrove: hex(0x3c6b3e),
   basalt: hex(0x2b2a2c),
@@ -82,6 +83,9 @@ export function renderRgb(world: World, scale = 1): { width: number; height: num
         const depth = Math.min(1, (SEA_LEVEL - s.height[i]) / 0.16);
         col = lerp(COL.shallow, COL.deep, Math.sqrt(depth));
         if (biomeAt(world, i) === 17) col = lerp(COL.reef, COL.coral, hash2(world.seed ^ 0xc0, x >> 1, y >> 1) > 0.78 ? 0.6 : 0.05);
+        // Seagrass and kelp beds in the shallows, as thick as they really are.
+        const beds = world.vegetation[i] / 255;
+        if (beds > 0.02) col = lerp(col, COL.seagrass, Math.min(0.75, 0.12 + beds * 1.1));
       } else if (w === Water.Lake || w === Water.River) {
         col = w === Water.River ? lerp(COL.fresh, COL.grass, 0.25 * (1 - s.river[i] / 255)) : COL.fresh;
       } else {
