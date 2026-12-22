@@ -8,6 +8,7 @@ import { Water } from './worldgen.ts';
 import { inventName } from './organisms.ts';
 import { Rng } from './core.ts';
 import { lavaKill } from './life.ts';
+import { lavaToSea } from './geology.ts';
 import type { World } from './world.ts';
 
 export interface VolcanoState {
@@ -79,6 +80,8 @@ export function volcanoDaily(world: World): void {
   }
   world.fires.push({ id: fireId, startTick: world.tick, ox: cx, oy: cy, burned: 0, active: burned });
   const killed = lavaKill(world, cx, cy, lavaR);
+  // On a growing island a strong eruption can send lava all the way to the sea and build new shore there.
+  const reachedSea = world.geo !== null && power > 0.72 && lavaToSea(world, r * 4.5 * power);
   v.pressure = rng.next() * 30;
   v.warned = false;
   v.lastEruption = world.tick;
@@ -87,8 +90,8 @@ export function volcanoDaily(world: World): void {
     tick: world.tick,
     type: 'eruption',
     significance: 5,
-    title: `${v.name} erupts${killed ? `, killing ${killed.toLocaleString('en')} creature${killed === 1 ? '' : 's'}` : ''}`,
-    detail: { lavaCells: burned, killed, eruption: v.eruptions },
+    title: `${v.name} erupts${killed ? `, killing ${killed.toLocaleString('en')} creature${killed === 1 ? '' : 's'}` : ''}${reachedSea ? '; lava pours into the sea' : ''}`,
+    detail: { lavaCells: burned, killed, eruption: v.eruptions, ...(reachedSea ? { reachedSea } : {}) },
     x: cx,
     y: cy,
   });

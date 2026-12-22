@@ -5,7 +5,7 @@
  *
  * The header lists named byte sections in order, so later phases can add
  * sections (organisms, genomes, structures) without breaking older readers.
- * The static terrain is not stored: it is rebuilt from the seed.
+ * The static terrain is not stored: it is rebuilt from the seed and, on a growing island, its geology.
  */
 import { Rng } from './core.ts';
 import { generateStaticWorld, type StaticWorld } from './worldgen.ts';
