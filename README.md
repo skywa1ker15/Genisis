@@ -22,7 +22,7 @@ A persistent, autonomous artificial world. It lives on GitHub, advances three ti
 The workflow **Daily island** (`.github/workflows/island.yml`) runs about three times a day, and also on demand. GitHub's own schedule is unreliable on a quiet repository, so each run starts the **Island timer** workflow (`.github/workflows/island-timer.yml`), which waits about 7 hours and then starts the next run. The 20-minute schedule stays as a backup, and a quick `due` job skips it unless 7 hours have passed since the last run:
 
 1. Checks out the `world-data` branch, which holds the whole world as plain files: the checkpoint (`world.gns.gz`, plus `previous.gns.gz` for recovery), the chronicle, statistics, run log and one picture of the island per day.
-2. Simulates the world up to "now" — one world year per real day, so each run advances about a third of a year. The day's picture and statistics are updated by each run. Missed days are made up on the next run (up to three days per run).
+2. Simulates the world up to "now" — ten world years per real day, so each run advances about three years. The day's picture and statistics are updated by each run. Missed time is made up by the next runs: one run simulates up to three real days' worth, or 40 minutes of computing, whichever comes first.
 3. Draws today's top-down picture of the island (terrain, vegetation, water, fires, storms and every creature) as a PNG.
 4. Saves everything back to `world-data` as a single commit, so the branch never grows without bound.
 5. Builds the static app and publishes it, with the world data, to GitHub Pages.
@@ -94,7 +94,7 @@ Phone / browser  ◄───── HTTPS ──────► │ Pages: 3D ap
 - **`apps/web`** — the Three.js viewer and PWA. It draws persisted state only; it never simulates your world. Creatures move by playing back a recording of the latest cloud run.
 - **`migrations/`** — the D1 schema.
 
-The world clock is tied to real time: 600 ticks per real hour, which is **one world year per real day**. A run simulates up to "now", so late or skipped runs are made up automatically.
+The world clock is tied to real time: 6,000 ticks per real hour, which is **ten world years per real day** (`WORLD_YEARS_PER_REAL_DAY` in `apps/runner/src/github.ts`). Until 22 Dec 2026 it was one year per real day. `clock` in `meta.json` marks where the current pace took over, so earlier dates stand. A run simulates up to "now", so late or skipped runs are made up automatically.
 
 No AI service, model or API is used at runtime.
 

@@ -4,11 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
-  TICKS_PER_DAY, TICKS_PER_REAL_HOUR, captureDay, createWorld, decodeSnapshot, drainCensus, drainEvents, encodeSnapshot, newCensus, step,
+  MS_PER_TICK, TICKS_PER_DAY, TICKS_PER_REAL_HOUR, captureDay, createWorld, decodeSnapshot, drainCensus, drainEvents, encodeSnapshot, newCensus, step,
   type DayRecord,
 } from '@genesis/engine';
-import { FileStore, runDaily, type EventRow } from '../src/github.ts';
+import { FileStore, runDaily as runAt, type EventRow } from '../src/github.ts';
 import { HistoryStore, type HistoryIndex } from '../src/history.ts';
+
+/** These tests count ticks at the original pace, which keeps them short. */
+const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ pace: TICKS_PER_REAL_HOUR, ...o });
 
 const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 11, 1, 4, 17);
@@ -29,7 +32,7 @@ function era2State(hours: number): string {
   while (world.tick < ticks) {
     step(world, Math.min(ticks - world.tick, TICKS_PER_DAY));
     if (world.tick % TICKS_PER_DAY !== 0) break;
-    days.push(captureDay(world, drainCensus(world), [], T0));
+    days.push(captureDay(world, drainCensus(world), [], T0 + world.tick * MS_PER_TICK));
   }
   census = drainCensus(world);
   drainEvents(world);

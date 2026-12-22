@@ -23,6 +23,7 @@ import {
   ReplayRecorder,
   TICKS_PER_DAY,
   TICKS_PER_REAL_HOUR,
+  TICKS_PER_YEAR,
   captureDay,
   computeStats,
   createWorld,
@@ -32,7 +33,6 @@ import {
   encodeSnapshot,
   expandWorld,
   formatWorldDate,
-  MS_PER_TICK,
   step,
   type World,
   type WorldEvent,
@@ -48,6 +48,9 @@ import { writeExtras } from './site-extras.ts';
 import type { SqlExecutor } from './sql.ts';
 
 const HOUR = 3_600_000;
+/** How fast the world runs: ten world years (1,000 days) per real day. */
+export const WORLD_YEARS_PER_REAL_DAY = 10;
+export const PACE = (WORLD_YEARS_PER_REAL_DAY * TICKS_PER_YEAR) / 24; // 6 000 ticks per real hour
 /** Most events kept in the chronicle file (oldest routine events go first). */
 export const MAX_EVENTS = 6000;
 /** Daily pictures kept for every day this recent; older ones are thinned to one a week. */
@@ -76,10 +79,29 @@ function foundIsland(seed: number, size: number): World {
   return world;
 }
 
+/**
+ * Ties the world clock to real time: at `at` the world stood at `tick`, and it has run at
+ * `rate` ticks per real hour since. A change of pace starts a new clock from the last tick
+ * lived, so no time is skipped and everything already dated keeps its date.
+ */
+export interface Clock {
+  tick: number;
+  at: number;
+  rate: number;
+}
+/** Worlds saved before the pace could change have run at the original one since genesis. */
+const clockOf = (m: Meta): Clock => m.clock ?? { tick: 0, at: m.genesisAt, rate: TICKS_PER_REAL_HOUR };
+const realTimeOf = (m: Meta, tick: number): number => {
+  const c = clockOf(m);
+  return Math.round(c.at + ((tick - c.tick) / c.rate) * HOUR);
+};
+
 export interface Meta {
   seed: number;
   size: number;
   genesisAt: number;
+  /** Absent = the original pace since genesis. */
+  clock?: Clock;
   version: number;
   simTick: number;
   lastRunAt: number;
@@ -266,7 +288,7 @@ function toRows(events: WorldEvent[], meta: Meta): EventRow[] {
   return events.map((e) => ({
     id: meta.nextEventId++,
     simTick: e.tick,
-    realTime: Math.round(meta.genesisAt + e.tick * MS_PER_TICK),
+    realTime: realTimeOf(meta, e.tick),
     type: e.type,
     significance: e.significance,
     title: e.title,
@@ -288,6 +310,8 @@ export interface DailyOptions {
   forceTicks?: number;
   /** Most ticks in one run (default: three real days, so a missed day or two is made up at once). */
   maxTicks?: number;
+  /** Ticks per real hour (default: `PACE`). */
+  pace?: number;
   /** Stop simulating after this much wall time and save what was done. */
   wallBudgetMs?: number;
   trigger?: string;
@@ -332,6 +356,7 @@ function continueEra(store: FileStore, world: World, meta: Meta, now: number, si
 export function runDaily(opts: DailyOptions): DailyResult {
   const now = opts.now ?? Date.now();
   const log = opts.log ?? (() => {});
+  const pace = opts.pace ?? PACE;
   const store = new FileStore(opts.state);
   let meta = store.meta();
   const date = new Date(now).toISOString().slice(0, 10);
@@ -380,13 +405,13 @@ export function runDaily(opts: DailyOptions): DailyResult {
       title: `Era ${CURRENT_ERA}: a larger, growing island rises from the sea, crowned by ${world.volcano.name}`,
       detail: { era: CURRENT_ERA, previousEra: from, previousVersion: meta.version, size: world.size },
     });
-    meta = { ...meta, size: world.size, genesisAt: now, simTick: 0, lastRunAt: now, era: CURRENT_ERA, eraStartedAt: now, replay: null };
+    meta = { ...meta, size: world.size, genesisAt: now, clock: { tick: 0, at: now, rate: pace }, simTick: 0, lastRunAt: now, era: CURRENT_ERA, eraStartedAt: now, replay: null };
     status = 'genesis';
     log(`New era ${CURRENT_ERA}: archived the era ${from} island and created a ${world.size}×${world.size} world.`);
   } else if (!meta) {
     const seed = opts.seed ?? randomInt(1, 2 ** 31 - 1);
     world = foundIsland(seed, opts.size ?? WORLD_SIZE);
-    meta = { seed, size: world.size, genesisAt: now, version: 0, simTick: 0, lastRunAt: now, nextEventId: 1, era: CURRENT_ERA };
+    meta = { seed, size: world.size, genesisAt: now, clock: { tick: 0, at: now, rate: pace }, version: 0, simTick: 0, lastRunAt: now, nextEventId: 1, era: CURRENT_ERA };
     status = 'genesis';
     log(`Genesis: created a ${world.size}×${world.size} world.`);
   } else {
@@ -398,8 +423,14 @@ export function runDaily(opts: DailyOptions): DailyResult {
     }
     const gap = now - meta.lastRunAt;
     missedRuns = Math.max(0, Math.round(gap / (24 * HOUR)) - 1);
-    const target = Math.floor(((now - meta.genesisAt) / HOUR) * TICKS_PER_REAL_HOUR);
-    const due = opts.forceTicks ?? Math.min(opts.maxTicks ?? TICKS_PER_REAL_HOUR * 72, target - world.tick);
+    if (clockOf(meta).rate !== pace) {
+      // A new pace takes over from the last tick lived.
+      log(`The world now runs at ${pace} ticks per real hour (it was ${clockOf(meta).rate}).`);
+      meta = { ...meta, clock: { tick: world.tick, at: Math.min(now, realTimeOf(meta, world.tick)), rate: pace } };
+    }
+    const clock = clockOf(meta);
+    const target = clock.tick + Math.floor(((now - clock.at) / HOUR) * pace);
+    const due = opts.forceTicks ?? Math.min(opts.maxTicks ?? pace * 72, target - world.tick);
     // A world saved before its creatures were placed (an era begun by an older runner) gets them now.
     const unseeded = !world.lifeSeeded;
     if (unseeded) seedLife(world);
@@ -409,7 +440,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
       log(`World is up to date (${Math.max(0, due)} ticks due); skipping.`);
       return { status: 'skipped', version: meta.version, simTick: world.tick, ticks: 0, simMs: 0, population: world.life.alive, missedRuns };
     }
-    const budget = opts.wallBudgetMs ?? 25 * 60_000;
+    const budget = opts.wallBudgetMs ?? 40 * 60_000;
     recorder = new ReplayRecorder();
     const carried = history.takePending(era, world.tick);
     if (carried) {
@@ -438,7 +469,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
         addCensus(runCensus, c);
         addCensus(dayCensus, c);
         const since = world.tick - TICKS_PER_DAY;
-        const record = captureDay(world, dayCensus, [...dayEvents, ...world.events.filter((e) => e.tick > since)], meta.genesisAt);
+        const record = captureDay(world, dayCensus, [...dayEvents, ...world.events.filter((e) => e.tick > since)], realTimeOf(meta, world.tick));
         if (firstDayPartial && dayRecords.length === 0) record.partial = true;
         dayRecords.push(record);
         dayCensus = newCensus();

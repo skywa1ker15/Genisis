@@ -7,10 +7,13 @@ import { createHash } from 'node:crypto';
 import { TICKS_PER_REAL_HOUR, decodeReplay, decodeSnapshot } from '@genesis/engine';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CURRENT_ERA, FileStore, capEvents, importFromSql, runDaily, thinDays, writeSite, type DayRow, type EventRow } from '../src/github.ts';
+import { CURRENT_ERA, FileStore, capEvents, importFromSql, PACE, runDaily as runAt, thinDays, writeSite, type DayRow, type EventRow } from '../src/github.ts';
 import { LocalSqlite } from '../src/sql.ts';
 import { runOnce } from '../src/run.ts';
 import { encodePng } from '../src/render.ts';
+
+/** These tests count ticks at the original pace, which keeps them short. */
+const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ pace: TICKS_PER_REAL_HOUR, ...o });
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -20,6 +23,35 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'genesis-gh-'));
 const json = (dir: string, f: string) => JSON.parse(readFileSync(join(dir, f), 'utf8'));
 
 describe('GitHub runner', () => {
+  it('takes up a new pace from the last tick lived, without a jump or a change to earlier dates', () => {
+    const state = mkdtempSync(join(tmpdir(), 'genesis-pace-'));
+    runDaily({ state, now: T0, seed: 7, size: SIZE });
+    runDaily({ state, now: T0 + 2 * HOUR });
+    // Worlds saved before the pace could change carry no clock.
+    const old = JSON.parse(readFileSync(join(state, 'meta.json'), 'utf8'));
+    delete old.clock;
+    writeFileSync(join(state, 'meta.json'), JSON.stringify(old));
+    const events = readFileSync(join(state, 'events.json'), 'utf8');
+
+    expect(PACE).toBe(10 * TICKS_PER_REAL_HOUR); // ten world years per real day
+    const r = runAt({ state, now: T0 + 3 * HOUR });
+    expect(r.ticks).toBe(PACE); // one real hour at the new pace, not three
+    const meta = JSON.parse(readFileSync(join(state, 'meta.json'), 'utf8'));
+    expect(meta.clock).toEqual({ tick: 2 * TICKS_PER_REAL_HOUR, at: T0 + 2 * HOUR, rate: PACE });
+    expect(runAt({ state, now: T0 + 3.5 * HOUR }).ticks).toBe(PACE / 2);
+
+    const before = JSON.parse(events) as EventRow[];
+    const after = JSON.parse(readFileSync(join(state, 'events.json'), 'utf8')) as EventRow[];
+    expect(after.slice(0, before.length)).toEqual(before);
+    const years = JSON.parse(readFileSync(join(state, 'history/index.json'), 'utf8')).years as { file: string }[];
+    const days = years.flatMap((y) => (JSON.parse(gunzipSync(readFileSync(join(state, 'history', y.file))).toString()) as { days: { tick: number; at: number }[] }).days);
+    for (const d of days) {
+      const t = d.tick <= 1200 ? T0 + d.tick * 6000 : T0 + 2 * HOUR + (d.tick - 1200) * 600;
+      expect(d.at).toBe(t);
+    }
+    expect(days.at(-1)!.at).toBeLessThanOrEqual(T0 + 3.5 * HOUR);
+  }, 60_000);
+
   it('creates the world, then advances it one world year per real day, drawing each day', () => {
     const state = tmp();
     const g = runDaily({ state, now: T0, seed: 7, size: SIZE });

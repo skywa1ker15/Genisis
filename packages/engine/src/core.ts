@@ -10,7 +10,7 @@
 export const TICKS_PER_DAY = 144; // one tick = 10 simulated minutes
 export const DAYS_PER_YEAR = 100;
 export const TICKS_PER_YEAR = TICKS_PER_DAY * DAYS_PER_YEAR; // 14 400
-/** World clock rate: 600 ticks per real hour, so one world year per real day. */
+/** The original world clock: 600 ticks per real hour, one world year per real day. The GitHub runner now sets its own pace (see `Clock` there). */
 export const TICKS_PER_REAL_HOUR = 600;
 export const MS_PER_TICK = 3_600_000 / TICKS_PER_REAL_HOUR; // 6 000 ms
 /** Climate (moisture, storms, fire) updates once per simulated hour. */

@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { TICKS_PER_DAY, TICKS_PER_REAL_HOUR, type DayRecord } from '@genesis/engine';
-import { CURRENT_ERA, runDaily, writeSite } from '../src/github.ts';
+import { CURRENT_ERA, runDaily as runAt, writeSite } from '../src/github.ts';
 import { HistoryStore, type HistoryIndex } from '../src/history.ts';
+
+/** These tests count ticks at the original pace, which keeps them short. */
+const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ pace: TICKS_PER_REAL_HOUR, ...o });
 
 const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 11, 1, 4, 17);

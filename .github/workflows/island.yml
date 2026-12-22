@@ -58,7 +58,8 @@ jobs:
     needs: due
     if: needs.due.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # The simulation stops itself after 40 minutes and leaves the rest to the next run.
+    timeout-minutes: 65
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}timeline.html

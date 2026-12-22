@@ -3,7 +3,7 @@
  * each simulated day. The runner captures one every 144 ticks and files it
  * permanently; nothing in here feeds back into the simulation.
  */
-import { MS_PER_TICK, TICKS_PER_DAY, TICKS_PER_YEAR, worldDate } from './core.ts';
+import { TICKS_PER_DAY, TICKS_PER_YEAR, worldDate } from './core.ts';
 import { Water } from './worldgen.ts';
 import { BIOMES, computeStats } from './describe.ts';
 import { BLOCK, type Census } from './life.ts';
@@ -110,9 +110,9 @@ export function pickEvents(events: { type: string; title: string; significance: 
 
 /**
  * Record the world as it stands. `census` holds the births and deaths since the
- * previous record, `events` what happened in that time, `genesisAt` the real time of tick 0.
+ * previous record, `events` what happened in that time, `at` the real time the day closed.
  */
-export function captureDay(world: World, census: Census, events: { type: string; title: string; significance: number }[], genesisAt: number): DayRecord {
+export function captureDay(world: World, census: Census, events: { type: string; title: string; significance: number }[], at: number): DayRecord {
   const stats = computeStats(world);
   const since = world.tick - TICKS_PER_DAY;
   const L = world.life;
@@ -193,7 +193,7 @@ export function captureDay(world: World, census: Census, events: { type: string;
   return {
     day: Math.floor(world.tick / TICKS_PER_DAY),
     tick: world.tick,
-    at: Math.round(genesisAt + world.tick * MS_PER_TICK),
+    at: Math.round(at),
     span: 1,
     pop: stats.population,
     kinds: species.filter((s) => s.pop > 0).length,
