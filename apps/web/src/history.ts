@@ -269,6 +269,7 @@ function viewOverview(main: HTMLElement): void {
     points ? delta((b - a) * 100, (n) => n.toFixed(1), ' points') : delta(b - a, fmt),
     points || fmt === deg || a === 0 || a === b ? '' : `${b >= a ? '+' : '−'}${Math.abs(((b - a) / Math.abs(a)) * 100).toFixed(0)}%`,
   ];
+  if (first.era !== last.era) main.append(el('p', 'callout', `Era ${last.era} began in this period. ${handoverNote(...handover(first, last))}`));
   main.append(
     section(
       'What changed over this period',
@@ -548,7 +549,7 @@ function viewDay(main: HTMLElement): void {
   if (r.snap) main.append(el('p', 'callout', `This record comes from the snapshot saved at a run, before daily tracking began. Its births, deaths and events cover ${r.span} days, and a few measures were not being recorded yet.`));
   else if (r.partial) main.append(el('p', 'callout', 'Daily tracking began partway through this day, so its births and deaths miss the first hours.'));
 
-  if (p && p.era !== r.era) main.append(el('p', 'callout', `Era ${r.era} began here. The same animals, plants and land carried on, but on a map ${mapNote(p, r)}, so the count of open sea is not comparable with the day before.`));
+  if (p && p.era !== r.era) main.append(el('p', 'callout', `Era ${r.era} began here. ${handoverNote(p, r)}`));
 
   const since = p ? (r.day - p.day === 1 ? 'since the day before' : `since day ${((p.day - 1) % DAYS_PER_YEAR) + 1} (${r.day - p.day} days earlier)`) : '';
   const d = (now: number, before: number | undefined, fmt: (n: number) => string, suffix = '') => (p && before !== undefined ? el('span', '', delta(now - before, fmt, suffix), ` ${since}`) : null);
@@ -656,6 +657,16 @@ function viewDay(main: HTMLElement): void {
   for (const e of r.events) ev.append(el('li', '', el('span', 'turn-icon', ICONS[e.type] ?? '•'), e.title));
   main.append(section(r.span > 1 ? `What happened in these ${r.span} days` : 'What happened that day', null, r.events.length ? ev : el('p', 'note', 'Nothing out of the ordinary was noted.')));
 }
+/** The two records either side of the change of map between two days. */
+const handover = (a: Rec, b: Rec): [Rec, Rec] => {
+  const i = days.findIndex((r) => r.day > a.day && r.era !== a.era && r.day <= b.day);
+  return i > 0 ? [days[i - 1], days[i]] : [a, b];
+};
+/** What the change of map did to the figures. */
+const handoverNote = (a: Rec, b: Rec) => {
+  const added = b.land.cells - a.land.cells;
+  return `The same animals, plants and land carried on, on a map ${mapNote(a, b)}. ` + (added > 0 ? `It came with ${int(added)} cells of young, mostly bare coast, so plant cover and other shares of the land shifted at once.` : 'Only the count of open sea is not comparable.');
+};
 const mapNote = (a: Rec, b: Rec) => {
   const [from, to] = [mapSize(a.era), mapSize(b.era)];
   return from && to ? `${int(to)} cells across instead of ${int(from)}` : 'of a different size';
@@ -803,7 +814,7 @@ function viewCompare(main: HTMLElement): void {
     return;
   }
 
-  if (A.era !== B.era) main.append(el('p', 'callout', `Era ${B.era} began in between: the same world carried on, on a map ${mapNote(A, B)}. Animals and land compare directly; the count of open sea does not.`));
+  if (A.era !== B.era) main.append(el('p', 'callout', `Era ${B.era} began in between. ${handoverNote(...handover(A, B))}`));
   const between = days.slice(lo + 1, hi + 1);
   main.append(
     el(

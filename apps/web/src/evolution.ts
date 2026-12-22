@@ -44,7 +44,7 @@ interface Geology {
   base: { size: number; ox: number; oy: number };
   foundedLand: number;
   landCells: number;
-  landforms: { id: number; kind: string; name: string | null; x: number; y: number; r: number; grown: number; bornTick: number }[];
+  landforms: { id: number; kind: string; name: string | null; x: number; y: number; r: number; grown: number; bornTick: number; risen?: boolean; joined?: boolean }[];
 }
 interface EventFile {
   id: number;
@@ -828,7 +828,8 @@ function islandSection(): HTMLElement {
   if (geology) {
     const g = geology;
     const change = g.landCells - g.foundedLand;
-    const islets = g.landforms.filter((f) => f.kind === 'islet');
+    const islets = g.landforms.filter((f) => f.kind === 'islet' && f.risen);
+    const joined = islets.filter((f) => f.joined).length;
     const rising = g.landforms.filter((f) => f.grown < 1);
     out.push(
       el(
@@ -836,13 +837,16 @@ function islandSection(): HTMLElement {
         'tiles',
         tile('Land now', `${int(g.landCells)} cells`, `on a map ${int(g.size)} cells across`),
         tile('Since it began to grow', `${change >= 0 ? '+' : '−'}${int(Math.abs(change))} cells`, `${change >= 0 ? '+' : '−'}${((Math.abs(change) / Math.max(1, g.foundedLand)) * 100).toFixed(1)}% on the founding ${int(g.foundedLand)}`),
-        tile('Islets risen', String(islets.length), islets.length ? list(islets.slice(-3).map((f) => f.name ?? 'unnamed')) : 'none so far'),
-        tile('Still rising', String(rising.length), rising.length ? 'places where land is coming up' : 'nowhere at present'),
+        tile('Named islets', String(islets.length), islets.length ? `${list(islets.slice(-3).map((f) => f.name ?? 'unnamed'))}${joined ? `; ${joined} since joined to the island` : ''}` : 'none so far'),
+        tile('Still rising', String(rising.length), rising.length ? 'places, on land or under the sea' : 'nowhere at present'),
       ),
     );
   } else if (newest) {
     out.push(el('div', 'tiles', tile('Land', `${int(newest.n)} cells`, moved ? '' : `unchanged on every one of ${int(land.length)} recorded days`)));
   }
+  const began = events.find((e) => e.type === 'new_era' && e.detail?.continues === true);
+  const born = Number(began?.detail.land ?? 0) - Number(began?.detail.previousLand ?? 0);
+  if (began && born > 0) out.push(el('p', 'note ev-after', `When the map was widened on ${day(began.simTick)}, ${int(born)} cells of new coast had already risen. That step is the new map, not one day’s growth.`));
   const pins = events.filter((e) => ['islet', 'land_bridge', 'new_era', 'eruption'].includes(e.type)).map((e) => ({ x: e.simTick, icon: EVENT_ICONS[e.type], title: e.title }));
   if (moved && land.length > 1) {
     const every = Math.max(1, Math.ceil(land.length / 900));
@@ -857,7 +861,10 @@ function islandSection(): HTMLElement {
   return section('The island itself', geology ? 'Sea floor rises, rivers build deltas, lava reaches the shore and islets come up offshore. New land means new places to live.' : land.length > 1 && !moved ? 'This island’s coastline has been the same since it was founded, so there is no growth to show.' : land.length ? null : 'No day has been recorded yet, so there is no growth to show.', ...out);
 }
 
-/** Every landform on the latest picture of the island. */
+/** Landforms worth pointing out: whatever is still rising, and the named islets. Finished coast is simply coast. */
+const notable = (g: Geology) => g.landforms.filter((f) => f.grown < 1 || f.kind === 'islet');
+
+/** Where the land is changing, on the latest picture of the island. */
 function landMap(g: Geology): HTMLElement {
   const box = el('div', 'ev-map');
   const pic = pictures.filter((p) => p.image).pop();
@@ -869,7 +876,7 @@ function landMap(g: Geology): HTMLElement {
     box.append(img);
   }
   const root = svg('svg', { viewBox: `0 0 ${g.size} ${g.size}`, 'aria-hidden': 'true' });
-  for (const f of g.landforms) {
+  for (const f of notable(g)) {
     const c = svg('circle', { cx: f.x, cy: f.y, r: Math.max(f.r, g.size / 70), class: `form ${f.kind}` });
     const t = svg('title');
     t.textContent = `${f.name ?? FORM_NAMES[f.kind] ?? f.kind}: ${Math.round(f.grown * 100)}% risen`;
@@ -886,17 +893,19 @@ function landMap(g: Geology): HTMLElement {
 }
 
 function landList(g: Geology): HTMLElement {
-  const rows = g.landforms.slice().sort((a, b) => b.bornTick - a.bornTick);
+  const rows = notable(g).sort((a, b) => Number(a.grown >= 1) - Number(b.grown >= 1) || b.grown - a.grown || b.bornTick - a.bornTick);
+  const done = g.landforms.length - rows.length;
   const ul = el('ul', 'ev-forms');
   const add = (from: number, to: number) => {
     for (const f of rows.slice(from, to)) {
       const fill = el('i');
       fill.style.width = `${Math.round(Math.min(1, f.grown) * 100)}%`;
-      ul.append(el('li', '', el('span', 'turn-icon', FORM_ICONS[f.kind] ?? '•'), el('div', '', el('b', '', f.name ?? FORM_NAMES[f.kind] ?? cap(f.kind)), el('small', '', `${f.name ? `${FORM_NAMES[f.kind] ?? cap(f.kind)} · ` : ''}began ${day(f.bornTick)}`)), el('div', 'ev-progress', fill), el('em', '', f.grown >= 1 ? 'risen' : `${Math.round(f.grown * 100)}%`)));
+      ul.append(el('li', '', el('span', 'turn-icon', FORM_ICONS[f.kind] ?? '•'), el('div', '', el('b', '', f.name ?? FORM_NAMES[f.kind] ?? cap(f.kind)), el('small', '', `${f.name ? `${FORM_NAMES[f.kind] ?? cap(f.kind)} · ` : ''}began ${day(f.bornTick)}`)), el('div', 'ev-progress', fill), el('em', '', f.joined ? 'joined' : f.grown >= 1 ? 'risen' : `${Math.round(f.grown * 100)}%`)));
     }
   };
   add(0, 10);
-  const wrap = el('div', '', el('h3', '', `Landforms · ${rows.length}`), ul);
+  const wrap = el('div', '', el('h3', '', rows.length ? 'Rising now, and named islets' : 'Nothing is rising now'), rows.length ? ul : null);
+  if (done) wrap.append(el('p', 'note', `${plural(done, 'more stretch', 'more stretches')} of coast ${done === 1 ? 'has' : 'have'} finished rising and ${done === 1 ? 'is' : 'are'} now ordinary land.`));
   if (rows.length > 10) {
     const more = el('button', 'chip', `Show the other ${rows.length - 10}`);
     more.addEventListener('click', () => {

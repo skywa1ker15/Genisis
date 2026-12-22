@@ -100,7 +100,7 @@ function roomFor(pins: Pin[], xOf: (t: number) => number): Pin[] {
 function roundSteps(lo: number, hi: number): number[] {
   const rough = (hi - lo) / 4;
   const unit = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 2.5, 5, 10].map((k) => k * unit).find((k) => k >= rough) ?? 10 * unit;
+  const step = (unit >= 10 || unit < 1 ? [1, 2, 2.5, 5, 10] : [1, 2, 5, 10]).map((k) => k * unit).find((k) => k >= rough) ?? 10 * unit;
   const out: number[] = [];
   for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + step * 1e-6; k++) out.push(k * step || 0); // never minus zero
   return out;

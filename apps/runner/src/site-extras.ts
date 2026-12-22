@@ -83,7 +83,7 @@ export function geologyFile(world: World): GeologyFile | null {
     base: geo.base,
     foundedLand: geo.foundedLand,
     landCells: geo.landCells,
-    landforms: geo.forms.map(({ id, kind, name, x, y, r, grown, bornTick }) => ({ id, kind, name, x, y, r, grown, bornTick })),
+    landforms: geo.forms.map(({ id, kind, name, x, y, r, grown, bornTick, risen, joined }) => ({ id, kind, name, x, y, r, grown, bornTick, risen, joined })),
   };
 }
 

@@ -748,7 +748,7 @@ function growthRows(w: World, row: (label: string, value: string, sub?: string) 
   if (geo) {
     const change = geo.landCells - geo.foundedLand;
     out.push(row('Growth so far', change === 0 ? 'None yet' : `${change > 0 ? '+' : '−'}${Math.abs(change).toLocaleString()}`, `cells, ${((Math.abs(change) / Math.max(1, geo.foundedLand)) * 100).toFixed(1)}% ${change < 0 ? 'less' : 'more'} than the ${geo.foundedLand.toLocaleString()} it was founded with`));
-    const islets = geo.forms.filter((f) => f.kind === 'islet');
+    const islets = geo.forms.filter((f) => f.kind === 'islet' && f.risen && !f.joined);
     const names = islets.map((f) => f.name).filter(Boolean) as string[];
     out.push(row('Islets offshore', islets.length ? String(islets.length) : 'None yet', names.length ? names.slice(-6).join(', ') : undefined));
     const rising = geo.forms.filter((f) => f.grown < 1).length;

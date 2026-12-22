@@ -417,8 +417,9 @@ function landGrowth(first: Row, last: Row, inEra: EventFile[]): HTMLElement | nu
   const islets = inEra.filter((e) => e.type === 'islet').map((e) => String(e.detail?.name ?? '')).filter(Boolean);
   const began = inEra.find((e) => e.type === 'new_era' && e.detail?.continues === true);
   if (from === to && !islets.length && !began) return null;
+  const born = Number(began?.detail?.land ?? 0) - Number(began?.detail?.previousLand ?? 0);
   return rich(
-    (began ? `In ${worldShort(began.simTick)} the map was widened around the living island, and since then its terrain can grow. ` : '') +
+    (began ? `In ${worldShort(began.simTick)} the map was widened around the living island${born > 0 ? `, with **${int(born)}** cells of new coast already risen` : ''}, and since then its terrain can grow. ` : '') +
       (to !== from ? `The island has ${to > from ? 'grown' : 'shrunk'} from **${int(from)}** to **${int(to)}** cells of land (${to > from ? '+' : '−'}${pct(Math.abs(to - from) / Math.max(1, from))}). ` : 'Its area has not changed yet. ') +
       (islets.length ? `${islets.length === 1 ? 'One islet has' : `${islets.length} islets have`} risen offshore: ${list(islets.slice(-6).map((n) => `**${n}**`))}${islets.length > 6 ? ' most recently' : ''}.` : ''),
   );
