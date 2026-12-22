@@ -4,6 +4,7 @@
  * Changes creatures make to the terrain later are stored as sparse deltas on
  * top of this base.
  */
+import type { Geology } from './geology.ts';
 import { clamp, fbm, hash2, smoothstep, valueNoise } from './core.ts';
 
 export const SEA_LEVEL = 0.38;
@@ -41,7 +42,14 @@ export interface StaticWorld {
   volcano: { x: number; y: number; r: number };
   /** 0..255 nearness to the volcano: basalt and ash near the crater, rich soil on the lower slopes. */
   volcanic: Uint8Array;
+  /** Sunlit shallow sea cells (indices), where sea plants grow and swimmers can feed. */
+  shallow: Uint32Array;
+  /** Geology revision this terrain was built from (0 = the original, unchanging terrain). */
+  revision: number;
 }
+
+/** Ocean cells no deeper than this (in height units) count as shallow. */
+export const SHALLOW_DEPTH = 0.06;
 
 /** Share of the map that is ocean. Lower = a bigger island. */
 export const OCEAN_SHARE = 0.36;
@@ -97,7 +105,7 @@ class MinHeap {
 const DX = [1, -1, 0, 0, 1, 1, -1, -1];
 const DY = [0, 0, 1, -1, 1, -1, 1, -1];
 
-export function generateStaticWorld(seed: number, size: number): StaticWorld {
+export function generateStaticWorld(seed: number, size: number, geo: Geology | null = null): StaticWorld {
   const n = size * size;
   const raw = new Float32Array(n);
 
@@ -342,6 +350,9 @@ export function generateStaticWorld(seed: number, size: number): StaticWorld {
   const land = new Uint32Array(landCount);
   for (let i = 0, k = 0; i < n; i++) if (water[i] === Water.Land || water[i] === Water.River) land[k++] = i;
 
+  const shallows: number[] = [];
+  for (let i = 0; i < n; i++) if (water[i] === Water.Ocean && height[i] > SEA_LEVEL - SHALLOW_DEPTH) shallows.push(i);
+
   // --- Walking distance to fresh water (thirsty animals follow it downhill) --
   const waterDist = new Uint8Array(n).fill(255);
   let wf: number[] = [];
@@ -397,6 +408,8 @@ export function generateStaticWorld(seed: number, size: number): StaticWorld {
     waterDist,
     volcano: { x: Math.round(vx * size), y: Math.round(vy * size), r: Math.round(VOLCANO_R * size) },
     volcanic,
+    shallow: Uint32Array.from(shallows),
+    revision: geo?.revision ?? 0,
   };
 }
 

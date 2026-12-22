@@ -8,4 +8,5 @@ export * from './organisms.ts';
 export * from './life.ts';
 export * from './replay.ts';
 export * from './volcano.ts';
+export * from './geology.ts';
 export * from './history.ts';

@@ -27,12 +27,14 @@ interface Frame {
   looks: number[];
 }
 
-/** Bytes per appearance record: slot (u32), species (u16), then size, hue, pattern, build, diet genes, growth, armour, tail and crest. */
-const LOOK_BYTES = 15;
+/** Bytes per appearance record: slot (u32), species (u16), then size, hue, pattern, build, diet genes, growth, armour, tail, crest, swim, wing and neck. */
+const LOOK_BYTES = 18;
+/** Version 3 recordings had no swim, wing or neck. */
+const LOOK_BYTES_V3 = 15;
 /** Version 2 recordings had no armour, tail or crest. */
 const LOOK_BYTES_V2 = 12;
 /** Numbers per appearance in a frame's `looks` list. */
-const LOOK_FIELDS = 11;
+const LOOK_FIELDS = 14;
 
 /** What a creature looked like when it entered the recording. */
 export interface ReplayLook {
@@ -49,6 +51,9 @@ export interface ReplayLook {
   armor: number;
   tail: number;
   crest: number;
+  swim: number;
+  wing: number;
+  neck: number;
 }
 
 export interface Replay {
@@ -91,7 +96,7 @@ export class ReplayRecorder {
       if (!same) {
         const o = s * GENES;
         const grown = Math.min(255, Math.round((L.age[s] / Math.max(1, L.maturity[s])) * 255));
-        looks.push(s, L.species[s], L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], L.genome[o + Gene.Diet], grown, L.genome[o + Gene.Armor], L.genome[o + Gene.Tail], L.genome[o + Gene.Crest]);
+        looks.push(s, L.species[s], L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], L.genome[o + Gene.Diet], grown, L.genome[o + Gene.Armor], L.genome[o + Gene.Tail], L.genome[o + Gene.Crest], L.genome[o + Gene.Swim], L.genome[o + Gene.Wing], L.genome[o + Gene.Neck]);
       }
     }
     this.lastIds = ids;
@@ -118,7 +123,7 @@ export class ReplayRecorder {
     const frames = this.frames;
     const slots = frames.reduce((m, f) => Math.max(m, f.n), 0);
     const lookCount = frames.reduce((a, f) => a + f.looks.length / LOOK_FIELDS, 0);
-    const header = new TextEncoder().encode(JSON.stringify({ v: 3, interval: this.interval, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
+    const header = new TextEncoder().encode(JSON.stringify({ v: 4, interval: this.interval, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
     const plane = frames.length * slots;
     const out = new Uint8Array(8 + header.length + plane * 5 + lookCount * (LOOK_BYTES + 1));
     out.set([0x47, 0x4e, 0x52, 0x31], 0); // "GNR1"
@@ -155,7 +160,7 @@ export function decodeReplay(bytes: Uint8Array): Replay {
   if (bytes[0] !== 0x47 || bytes[1] !== 0x4e || bytes[2] !== 0x52 || bytes[3] !== 0x31) throw new Error('Not a GENESIS replay');
   const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
   const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { v?: number; interval: number; ticks: number[]; slots: number; looks?: number };
-  const lookBytes = (h.v ?? 2) >= 3 ? LOOK_BYTES : LOOK_BYTES_V2;
+  const lookBytes = (h.v ?? 2) >= 4 ? LOOK_BYTES : h.v === 3 ? LOOK_BYTES_V3 : LOOK_BYTES_V2;
   const base = 8 + len;
   const frames = h.ticks.length;
   const plane = frames * h.slots;
@@ -179,6 +184,9 @@ export function decodeReplay(bytes: Uint8Array): Replay {
       armor: old ? 0 : bytes[p + 13],
       tail: old ? 80 : bytes[p + 14],
       crest: old ? 0 : bytes[p + 15],
+      swim: lookBytes < LOOK_BYTES ? 0 : bytes[p + 16],
+      wing: lookBytes < LOOK_BYTES ? 0 : bytes[p + 17],
+      neck: lookBytes < LOOK_BYTES ? 0 : bytes[p + 18],
     });
   }
   for (let k = 0; k < frames; k++) {

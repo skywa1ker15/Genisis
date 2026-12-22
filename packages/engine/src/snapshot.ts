@@ -12,6 +12,7 @@ import { generateStaticWorld, type StaticWorld } from './worldgen.ts';
 import { SNAPSHOT_SCHEMA, rebuildDerived, type Fire, type Storm, type World } from './world.ts';
 import { LIFE_FIELDS, Life, type SpeciesInfo } from './organisms.ts';
 import { newCensus, newLifeCache, refreshMaps } from './life.ts';
+import type { Geology } from './geology.ts';
 import { newVolcano, type VolcanoState } from './volcano.ts';
 
 interface Header {
@@ -31,6 +32,8 @@ interface Header {
   species?: SpeciesInfo[];
   // Added in schema 3.
   volcano?: VolcanoState;
+  // Added in schema 4.
+  geo?: Geology | null;
   sections: { name: string; bytes: number }[];
 }
 
@@ -79,6 +82,7 @@ export function encodeSnapshot(world: World): Uint8Array {
     nextOrgId: world.nextOrgId,
     species: world.species,
     volcano: world.volcano,
+    geo: world.geo,
     sections: sections.map(([name, b]) => ({ name, bytes: b.byteLength })),
   };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -128,7 +132,7 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     if (!b || b.byteLength !== len) throw new Error(`Snapshot section "${name}" is missing or the wrong size`);
     return b;
   };
-  if (stat && (stat.seed !== header.seed || stat.size !== header.size)) stat = undefined;
+  if (stat && (stat.seed !== header.seed || stat.size !== header.size || stat.revision !== (header.geo?.revision ?? 0))) stat = undefined;
   const burnBytes = sec.get('burning') ?? new Uint8Array(0);
   const burn = new Uint32Array(burnBytes.buffer, burnBytes.byteOffset, burnBytes.byteLength / 4);
   const deltaBytes = sec.get('heightDelta') ?? new Uint8Array(0);
@@ -139,7 +143,7 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     size: header.size,
     tick: header.tick,
     rng: new Rng(header.rng),
-    stat: stat ?? generateStaticWorld(header.seed, header.size),
+    stat: stat ?? generateStaticWorld(header.seed, header.size, header.geo ?? null),
     vegetation: need('vegetation', n),
     soil: need('soil', n),
     moisture: need('moisture', n),
@@ -150,6 +154,7 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     fires: header.fires,
     drought: header.drought,
     volcano: header.volcano ?? newVolcano(header.seed),
+    geo: header.geo ?? null,
     nextId: header.nextId,
     heightDelta: new Map(),
     events: [],

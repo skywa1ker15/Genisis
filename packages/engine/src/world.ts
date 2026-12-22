@@ -8,9 +8,10 @@ import { SEA_LEVEL, Water, generateStaticWorld, type StaticWorld } from './world
 import { dailyStep, envStep } from './environment.ts';
 import { Life, type SpeciesInfo } from './organisms.ts';
 import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
+import type { Geology } from './geology.ts';
 import { newVolcano, volcanoDaily, type VolcanoState } from './volcano.ts';
 
-export const SNAPSHOT_SCHEMA = 3;
+export const SNAPSHOT_SCHEMA = 4;
 
 export interface Storm {
   id: number;
@@ -70,6 +71,8 @@ export interface World {
   fires: Fire[];
   drought: { active: boolean; startTick: number; endTick: number };
   volcano: VolcanoState;
+  /** How the island has grown since it was raised; null for a world whose terrain never changes. */
+  geo: Geology | null;
   nextId: number;
   /** Sparse terrain modifications made by inhabitants: cell index → height delta ×10000. */
   heightDelta: Map<number, number>;
@@ -132,6 +135,7 @@ export function createWorld(seed: number, size = 768): World {
     fires: [],
     drought: { active: false, startTick: 0, endTick: 0 },
     volcano: newVolcano(seed),
+    geo: null,
     nextId: 1,
     heightDelta: new Map(),
     events: [],

@@ -56,12 +56,17 @@ export const enum Gene {
   Tail = 19,
   /** Appearance only: crest, frill or ear size. */
   Crest = 20,
-  // 21..23 are reserved for traits unlocked in later phases.
+  /** Webbed feet, fins and a streamlined body: crosses and feeds in shallow sea. Clumsier on land. */
+  Swim = 21,
+  /** Limbs drawn out into wings: gliding, then true flight, over water and danger. Costly, and only light bodies manage it. */
+  Wing = 22,
+  /** Neck and leg length: reaches the canopy that others cannot. Costs energy and makes hiding harder. */
+  Neck = 23,
 }
 
 export const GENE_NAMES = [
   'Size', 'Speed', 'Senses', 'Diet', 'Fertility', 'Parental care', 'Preferred temperature', 'Aggression', 'Sociality', 'Lifespan', 'Water economy', 'Caution', 'Hue', 'Pattern', 'Build',
-  'Mutability', 'Learning', 'Choosiness', 'Armor', 'Tail', 'Crest',
+  'Mutability', 'Learning', 'Choosiness', 'Armor', 'Tail', 'Crest', 'Swimming', 'Wings', 'Neck',
 ] as const;
 
 /** Genes that shape how a creature lives (appearance excluded): used to measure how far lineages have drifted apart. */
