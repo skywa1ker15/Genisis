@@ -3,7 +3,7 @@
  * header and navigation, cards, tiles, tables, charts and the tooltip.
  * Sizes, radii, borders and fills come from the tokens in style.css.
  */
-body.page { overflow: auto; height: auto; min-height: 100%; overscroll-behavior: auto;
+body.page { height: auto; min-height: 100%;
   background: radial-gradient(1200px 600px at 20% -10%, rgba(232, 180, 90, 0.07), transparent 60%), var(--bg); }
 .page { --wrap: 1240px; --gut: 20px; --ink2: #9c9c9c; --grid: #303030; --axis: #474747; }
 

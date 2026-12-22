@@ -20,7 +20,7 @@
 .ev-treecol .st-legend { margin: var(--s-2) 0 0; align-items: center; }
 
 /* The tree scrolls inside its frame; names stay on the left and years along the top. */
-.tree { display: grid; grid-template-columns: var(--label, 200px) var(--chart, 1fr); overflow: auto; max-height: min(84vh, 860px); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); scrollbar-width: thin; overscroll-behavior: contain; }
+.tree { display: grid; grid-template-columns: var(--label, 200px) var(--chart, 1fr); overflow: auto; max-height: min(84vh, 860px); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); scrollbar-width: thin; overscroll-behavior: contain auto; }
 .tree-corner, .tree-axis { position: sticky; top: 0; height: 28px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .tree-corner { left: 0; z-index: 4; padding: 7px 10px; font-size: var(--fs-xs); color: var(--muted); border-right: 1px solid var(--line); }
 .tree-axis { z-index: 3; }
