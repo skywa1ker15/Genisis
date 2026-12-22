@@ -6,189 +6,54 @@
  * entered the recording. Nothing here decides what a creature does.
  */
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { Act, GENES, Gene, REPLAY_EMPTY, REPLAY_NEW, REPLAY_SCALE, type Replay, type ReplayLook, type World } from '@genesis/engine';
+import { ACT_NAMES, Act, GENES, Gene, REPLAY_EMPTY, REPLAY_NEW, REPLAY_SCALE, Water, type Replay, type ReplayLook, type World } from '@genesis/engine';
+import { GENE_TRAITS, Joint, Trait, creatureModel, type Model } from './creature-models.ts';
+import { LOOK_ROW, LOOK_TEXELS, POSE_FLOATS, creatureMaterial, shadowMaterial, wakeMaterial, type CreatureUniforms } from './creature-shader.ts';
 import type { Quality } from './viewer.ts';
 
 const FRAMES_PER_SECOND = 2.2;
 const HOLD_SECONDS = 2.5;
 
-/** Body parts, so the shader can move each one: stored per vertex in `aRig.x`. */
-const enum Part {
-  Body = 0,
-  Head = 1,
-  LegA = 2, // front-left and back-right: step together
-  LegB = 3,
-  Tail = 4,
-  Crest = 5,
-  Shell = 6,
+/**
+ * When a creature is drawn with the full body and when with the middling one:
+ * its size on screen in pixels, and how many of each may be drawn before the
+ * bar is raised. Everything smaller gets the cheapest body.
+ */
+const LEVELS: Record<Quality, { near: number; mid: number; nearMax: number; midMax: number }> = {
+  low: { near: 110, mid: 30, nearMax: 24, midMax: 220 },
+  medium: { near: 70, mid: 18, nearMax: 90, midMax: 900 },
+  high: { near: 52, mid: 13, nearMax: 220, midMax: 2200 },
+};
+
+/** Actions named as flying or swimming, whatever numbers they were given. */
+const AIRBORNE = ACT_NAMES.map((n: string) => /\b(fly|flying|soar|glid)/i.test(n));
+const AFLOAT = ACT_NAMES.map((n: string) => /\b(swim|div(e|ing))/i.test(n));
+/** Genes for wings strong enough to cross water on. */
+const FLIGHT = 0.4;
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const ramp = (a: number, b: number, v: number) => {
+  const t = clamp01((v - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+
+/** The slowly changing part of each creature's pose, eased from frame to frame. */
+const enum Ease {
+  Stride = 0,
+  Run = 1,
+  Head = 2,
+  Lying = 3,
+  Wet = 4,
+  Air = 5,
+  Altitude = 6,
+  Roll = 7,
+  Pitch = 8,
+  Glance = 9,
+  Beat = 10,
+  SlopeX = 11,
+  SlopeZ = 12,
 }
-const HIP_Y = 0.34;
-const NECK = new THREE.Vector3(0, 0.62, 0.36);
-const TAIL_BASE = new THREE.Vector3(0, 0.6, -0.45);
-
-/** One creature's body, every vertex tagged with the part it belongs to and a shade. */
-function bodyGeometry(detailed: boolean): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const seg = detailed ? 1 : 0;
-  const add = (g: THREE.BufferGeometry, part: Part, shade: (y: number, z: number) => [number, number, number], pivot = 0) => {
-    const geo = g.index ? g.toNonIndexed() : g;
-    const pos = geo.getAttribute('position');
-    const rig = new Float32Array(pos.count * 2);
-    const col = new Float32Array(pos.count * 3);
-    for (let v = 0; v < pos.count; v++) {
-      rig[v * 2] = part;
-      rig[v * 2 + 1] = pivot;
-      const [r, gg, b] = shade(pos.getY(v), pos.getZ(v));
-      col[v * 3] = r;
-      col[v * 3 + 1] = gg;
-      col[v * 3 + 2] = b;
-    }
-    geo.setAttribute('aRig', new THREE.BufferAttribute(rig, 2));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.deleteAttribute('uv');
-    parts.push(geo);
-  };
-  const plain = (k: number) => () => [k, k, k] as [number, number, number];
-  // Lighter underneath, a little darker along the spine.
-  const coat = (y: number) => {
-    const k = y < 0.4 ? 1.28 : y > 0.72 ? 0.86 : 1;
-    return [k, k, k * 0.97] as [number, number, number];
-  };
-
-  const body = new THREE.SphereGeometry(0.5, 8 + seg * 4, 6 + seg * 2);
-  body.scale(0.62, 0.58, 1);
-  body.translate(0, 0.5, 0);
-  add(body, Part.Body, coat);
-
-  const head = new THREE.SphereGeometry(0.25, 7 + seg * 3, 5 + seg * 2);
-  head.scale(0.9, 0.85, 1.1);
-  head.translate(0, 0.7, 0.56);
-  add(head, Part.Head, coat);
-  const snout = new THREE.ConeGeometry(0.12, 0.24, 6);
-  snout.rotateX(Math.PI / 2);
-  snout.translate(0, 0.64, 0.82);
-  add(snout, Part.Head, plain(1.12));
-  for (const x of [-0.11, 0.11]) {
-    const eye = new THREE.SphereGeometry(0.045, 5, 4);
-    eye.translate(x, 0.76, 0.76);
-    add(eye, Part.Head, plain(0.05));
-    const ear = new THREE.ConeGeometry(0.06, 0.16, 4);
-    ear.rotateZ(x < 0 ? 0.45 : -0.45);
-    ear.translate(x * 1.3, 0.92, 0.5);
-    add(ear, Part.Head, plain(0.85));
-  }
-
-  for (const [x, z] of [[-0.19, 0.28], [0.19, 0.28], [-0.19, -0.28], [0.19, -0.28]] as const) {
-    const leg = detailed ? new THREE.CylinderGeometry(0.07, 0.05, HIP_Y, 5) : new THREE.BoxGeometry(0.11, HIP_Y, 0.11);
-    leg.translate(x, HIP_Y / 2, z);
-    add(leg, (x < 0) === (z > 0) ? Part.LegA : Part.LegB, (y) => (y < 0.06 ? [0.35, 0.33, 0.3] : [0.92, 0.92, 0.92]));
-  }
-
-  // Tail drawn at full length along -z; the shader shortens it to the creature's own tail gene.
-  const tail = new THREE.ConeGeometry(0.09, 0.6, 5);
-  tail.rotateX(-Math.PI / 2 - 0.35);
-  tail.translate(TAIL_BASE.x, TAIL_BASE.y - 0.08, TAIL_BASE.z - 0.28);
-  add(tail, Part.Tail, plain(0.92));
-
-  // A row of dorsal spines; the shader raises them with the crest gene.
-  const spines = detailed ? 6 : 4;
-  for (let k = 0; k < spines; k++) {
-    const z = 0.32 - (k / (spines - 1)) * 0.7;
-    const top = 0.5 + 0.29 * Math.sqrt(Math.max(0, 1 - (z / 0.5) ** 2));
-    const spine = new THREE.ConeGeometry(0.06, 0.22, 4);
-    spine.translate(0, top + 0.09, z);
-    add(spine, Part.Crest, plain(1.35), top - 0.02);
-  }
-
-  // Armour: plates over the back, hidden inside the body until the armour gene grows them.
-  const shell = new THREE.SphereGeometry(0.5, detailed ? 10 : 7, detailed ? 5 : 3, 0, Math.PI * 2, 0, Math.PI * 0.5);
-  shell.scale(0.68, 0.66, 1.06);
-  shell.translate(0, 0.5, -0.02);
-  add(shell, Part.Shell, (y, z) => {
-    const ring = Math.abs(Math.sin(z * 14)) > 0.75 || y < 0.56 ? 0.42 : 0.62;
-    return [ring, ring * 0.94, ring * 0.82];
-  });
-
-  const geo = mergeGeometries(parts)!;
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Bends legs, head and tail per creature, and paints stripes, all on the GPU. */
-function creatureMaterial(): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0, flatShading: true, vertexColors: true });
-  mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-attribute vec2 aRig;
-attribute vec4 aAnim; // gait phase, stride, head lowered, tail swing
-attribute vec4 aBody; // armour, tail, crest, stripes (0..1)
-varying vec3 vLocal;
-varying float vStripe;
-varying float vPart;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `vec3 transformed = vec3(position);
-float part = aRig.x;
-vPart = part;
-vStripe = aBody.w;
-if (part > 1.5 && part < 3.5) {
-  float side = part < 2.5 ? 1.0 : -1.0;
-  float swing = sin(aAnim.x) * side * aAnim.y * 0.6;
-  float dy = transformed.y - ${HIP_Y.toFixed(2)};
-  transformed.z += -dy * sin(swing);
-  transformed.y = ${HIP_Y.toFixed(2)} + dy * cos(swing);
-  transformed.y += max(0.0, sin(aAnim.x + side * 1.5708)) * aAnim.y * 0.05;
-} else if (part > 0.5 && part < 1.5) {
-  vec3 neck = vec3(${NECK.x.toFixed(2)}, ${NECK.y.toFixed(2)}, ${NECK.z.toFixed(2)});
-  vec3 d = transformed - neck;
-  float a = aAnim.z * 0.95 + sin(aAnim.x * 0.5) * 0.04;
-  transformed = neck + vec3(d.x, d.y * cos(a) - d.z * sin(a), d.y * sin(a) + d.z * cos(a));
-} else if (part > 3.5 && part < 4.5) {
-  vec3 base = vec3(${TAIL_BASE.x.toFixed(2)}, ${TAIL_BASE.y.toFixed(2)}, ${TAIL_BASE.z.toFixed(2)});
-  vec3 d = transformed - base;
-  float len = 0.25 + 1.45 * aBody.y;
-  d.z *= len;
-  d.y *= 0.7 + 0.6 * aBody.y;
-  d.x *= 0.6 + 0.8 * aBody.y;
-  float along = clamp(-d.z, 0.0, 2.0);
-  d.x += sin(aAnim.x * 0.5 + along * 2.0) * aAnim.w * along;
-  transformed = base + d;
-} else if (part > 4.5 && part < 5.5) {
-  float h = aBody.z < 0.18 ? 0.0 : (aBody.z - 0.18) * 1.9;
-  transformed.y = aRig.y + (transformed.y - aRig.y) * h;
-  transformed.x *= 0.5 + h * 0.6;
-} else if (part > 5.5) {
-  float k = aBody.x < 0.2 ? 0.8 : mix(0.93, 1.06, (aBody.x - 0.2) / 0.8);
-  transformed = vec3(0.0, 0.5, 0.0) + (transformed - vec3(0.0, 0.5, 0.0)) * k;
-}
-vLocal = transformed;`,
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-varying vec3 vLocal;
-varying float vStripe;
-varying float vPart;`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-if (vPart < 1.5 && vStripe > 0.35) {
-  float band = smoothstep(0.15, 0.55, sin(vLocal.z * 26.0 + vLocal.y * 7.0));
-  float spot = smoothstep(0.55, 0.85, sin(vLocal.x * 31.0) * sin(vLocal.z * 29.0));
-  float mark = vStripe > 0.7 ? band : spot;
-  diffuseColor.rgb *= 1.0 - mark * 0.42 * (vStripe - 0.35) / 0.65 * step(0.42, vLocal.y);
-}`,
-      );
-  };
-  return mat;
-}
+const EASED = 13;
 
 export interface Playback {
   tick: number;
@@ -197,13 +62,25 @@ export interface Playback {
   atEnd: boolean;
 }
 
+/** One level of detail: a body and room for the poses of everyone drawn with it. */
+interface Level {
+  mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
+  poses: THREE.InstancedInterleavedBuffer;
+  room: number;
+}
+
 export class CreatureLayer {
-  readonly mesh: THREE.InstancedMesh;
-  /** Soft dark patches on the ground under each creature. */
-  private shadows: THREE.InstancedMesh;
-  private anim: THREE.InstancedBufferAttribute;
-  private body: THREE.InstancedBufferAttribute;
+  private group = new THREE.Group();
+  private levels: Level[] = [];
+  private model: Model;
+  private uniforms: CreatureUniforms;
+  private looks: THREE.DataTexture;
+  private lookData: Float32Array<ArrayBuffer>;
+  /** Soft dark patches on the ground under each creature, and ripples round the swimmers. */
+  private shadows: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
+  private wakes: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
   private gait: Float32Array;
+  private flap: Float32Array;
   private slots: number;
   private frames: number;
   private looksByFrame: ReplayLook[][] = [];
@@ -213,20 +90,35 @@ export class CreatureLayer {
   readonly pz: Float32Array;
   readonly py: Float32Array;
   readonly shown: Uint8Array;
+  private pose: Float32Array;
+  private ease: Float32Array;
+  private level: Uint8Array;
+  private ground: Float32Array;
+  /** 1 while a creature is too far away for its footing to be worked out. */
+  private flat: Uint8Array;
   private heading: Float32Array;
-  private len: Float32Array;
-  private girth: Float32Array;
+  private scale: Float32Array;
+  /** Body width and length for the shadow, height of the back and leg length, all in body units. */
+  private build: Float32Array;
+  private swim: Float32Array;
+  private wing: Float32Array;
   private t = 0;
   private hold = 0;
   private applied = -1;
   private clock = 0;
-  paused = false;
+  private strict = 1;
+  private unit: number;
+  private settings: (typeof LEVELS)[Quality];
+  private hadHook: THREE.Scene['onBeforeRender'];
+  private hook: THREE.Scene['onBeforeRender'];
+  private frustum = new THREE.Frustum();
   private m4 = new THREE.Matrix4();
-  private q = new THREE.Quaternion();
-  private e = new THREE.Euler(0, 0, 0, 'YXZ');
-  private v = new THREE.Vector3();
-  private sc = new THREE.Vector3();
-  private col = new THREE.Color();
+  private ball = new THREE.Sphere();
+  private a = new THREE.Color();
+  private b = new THREE.Color();
+  /** How many of each level were drawn last, for tests and tuning. */
+  readonly drawn = [0, 0, 0];
+  paused = false;
 
   constructor(
     private scene: THREE.Scene,
@@ -238,29 +130,56 @@ export class CreatureLayer {
     const L = world.life;
     this.slots = Math.max(1, replay ? Math.max(replay.slots, L.count) : L.count);
     this.frames = replay ? replay.ticks.length : 0;
-    const geo = bodyGeometry(quality !== 'low');
-    this.anim = new THREE.InstancedBufferAttribute(new Float32Array(this.slots * 4), 4).setUsage(THREE.DynamicDrawUsage);
-    this.body = new THREE.InstancedBufferAttribute(new Float32Array(this.slots * 4), 4);
-    for (let s = 0; s < this.slots; s++) this.body.setXYZW(s, 0, 0.3, 0, 0);
-    geo.setAttribute('aAnim', this.anim);
-    geo.setAttribute('aBody', this.body);
-    this.mesh = new THREE.InstancedMesh(geo, creatureMaterial(), this.slots);
-    this.mesh.frustumCulled = false;
-    this.gait = new Float32Array(this.slots);
-    for (let s = 0; s < this.slots; s++) this.gait[s] = (s * 0.618) % 1 * Math.PI * 2;
-    const blob = new THREE.CircleGeometry(0.5, 12).rotateX(-Math.PI / 2);
-    this.shadows = new THREE.InstancedMesh(blob, new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }), this.slots);
-    this.shadows.frustumCulled = false;
-    this.shadows.renderOrder = 1;
-    this.px = new Float32Array(this.slots);
-    this.pz = new Float32Array(this.slots);
-    this.py = new Float32Array(this.slots);
-    this.shown = new Uint8Array(this.slots);
-    this.heading = new Float32Array(this.slots);
-    this.len = new Float32Array(this.slots).fill(1);
-    this.girth = new Float32Array(this.slots).fill(1);
-    this.validFrom = new Uint8Array(this.slots);
-    for (let s = 0; s < this.slots; s++) this.heading[s] = ((s * 2654435761) >>> 0) / 4294967296 * Math.PI * 2;
+    this.settings = LEVELS[quality];
+    // Animals keep the size they had on the founding island when the map grows around it.
+    this.unit = Math.max(1, (world.geo?.base.size ?? world.size) / 400);
+    const n = this.slots;
+    this.gait = new Float32Array(n);
+    this.flap = new Float32Array(n);
+    this.px = new Float32Array(n);
+    this.pz = new Float32Array(n);
+    this.py = new Float32Array(n);
+    this.shown = new Uint8Array(n);
+    this.pose = new Float32Array(n * POSE_FLOATS);
+    this.ease = new Float32Array(n * EASED);
+    this.level = new Uint8Array(n).fill(2);
+    this.ground = new Float32Array(n);
+    this.flat = new Uint8Array(n).fill(1);
+    this.heading = new Float32Array(n);
+    this.scale = new Float32Array(n).fill(1);
+    this.build = new Float32Array(n * 4).fill(0.5);
+    this.swim = new Float32Array(n);
+    this.wing = new Float32Array(n);
+    this.validFrom = new Uint8Array(n);
+    for (let s = 0; s < n; s++) {
+      this.gait[s] = ((s * 0.618) % 1) * Math.PI * 2;
+      this.flap[s] = ((s * 0.414) % 1) * Math.PI * 2;
+      this.heading[s] = (((s * 2654435761) >>> 0) / 4294967296) * Math.PI * 2;
+    }
+
+    const rows = Math.ceil(n / LOOK_ROW);
+    this.lookData = new Float32Array(LOOK_ROW * LOOK_TEXELS * rows * 4);
+    this.looks = new THREE.DataTexture(this.lookData, LOOK_ROW * LOOK_TEXELS, rows, THREE.RGBAFormat, THREE.FloatType);
+    this.uniforms = { uLook: { value: this.looks }, uTime: { value: 0 } };
+    this.model = creatureModel(quality === 'low');
+    this.model.lods.forEach((lod, k) => {
+      const room = k === 0 ? Math.min(n, this.settings.nearMax * 2) : k === 1 ? Math.min(n, this.settings.midMax * 2) : n;
+      const geo = new THREE.InstancedBufferGeometry();
+      geo.setIndex(lod.geometry.index);
+      for (const name of ['position', 'normal', 'aRig', 'aSkin']) geo.setAttribute(name, lod.geometry.getAttribute(name));
+      const poses = new THREE.InstancedInterleavedBuffer(new Float32Array(room * POSE_FLOATS), POSE_FLOATS);
+      poses.setUsage(THREE.DynamicDrawUsage);
+      ['iPos', 'iBody', 'iGait', 'iState', 'iMisc'].forEach((name, i) => geo.setAttribute(name, new THREE.InterleavedBufferAttribute(poses, 4, i * 4)));
+      geo.instanceCount = 0;
+      const mesh = new THREE.Mesh(geo, creatureMaterial(lod.morphs, lod.vertices, this.uniforms, k === 2, quality === 'low' || k === 2));
+      mesh.frustumCulled = false;
+      mesh.receiveShadow = quality !== 'low' && k < 2;
+      this.levels.push({ mesh, poses, room });
+      this.group.add(mesh);
+    });
+    this.shadows = this.patches(n, shadowMaterial(), 1, true);
+    this.wakes = this.patches(Math.min(n, 1500), wakeMaterial(this.uniforms), 3, false);
+    this.group.add(this.shadows, this.wakes);
 
     if (replay && this.frames > 0) {
       this.looksByFrame = Array.from({ length: this.frames }, () => []);
@@ -269,39 +188,132 @@ export class CreatureLayer {
         const act = replay.act[k];
         for (let s = 0; s < replay.slots; s++) if (act[s] !== REPLAY_EMPTY && act[s] & REPLAY_NEW) this.validFrom[s] = k;
       }
-      // Start a few seconds before the end so the first thing seen is the newest part of the recording.
-      this.t = 0;
     } else {
       // No recording yet: show everyone where the checkpoint has them.
       for (let s = 0; s < L.count; s++) {
         if (L.id[s] === 0) continue;
-        const o = s * GENES;
-        this.applyLook(s, L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], Math.min(255, (L.age[s] / Math.max(1, L.maturity[s])) * 255), L.genome[o + Gene.Armor], L.genome[o + Gene.Tail], L.genome[o + Gene.Crest]);
+        const g = L.genome.subarray(s * GENES, (s + 1) * GENES);
+        this.applyLook({
+          frame: 0,
+          slot: s,
+          species: L.species[s],
+          size: g[Gene.Size],
+          hue: g[Gene.Hue],
+          pattern: g[Gene.Pattern],
+          build: g[Gene.Build],
+          diet: g[Gene.Diet],
+          grown: Math.min(255, (L.age[s] / Math.max(1, L.maturity[s])) * 255),
+          armor: g[Gene.Armor],
+          tail: g[Gene.Tail],
+          crest: g[Gene.Crest],
+          swim: g[Gene.Swim],
+          wing: g[Gene.Wing],
+          neck: g[Gene.Neck],
+        });
       }
     }
-    const black = new THREE.Color(0, 0, 0);
-    if (!this.mesh.instanceColor) for (let s = 0; s < this.slots; s++) this.mesh.setColorAt(s, black);
-    for (let s = 0; s < this.slots; s++) this.shadows.setMatrixAt(s, new THREE.Matrix4().makeScale(0, 0, 0));
-    scene.add(this.mesh, this.shadows);
+    scene.add(this.group);
+    // Which body each creature gets depends on the camera, which is known just before drawing.
+    this.hadHook = scene.onBeforeRender;
+    this.hook = (renderer, sc, camera, ...rest) => {
+      this.hadHook.call(scene, renderer, sc, camera, ...rest);
+      this.fill(camera as THREE.PerspectiveCamera, renderer.domElement.height);
+    };
+    scene.onBeforeRender = this.hook;
     this.update(0);
   }
 
-  private applyLook(slot: number, size: number, hue: number, pattern: number, build: number, grown: number, armor: number, tail: number, crest: number): void {
+  /** Flat instanced squares lying on the ground or water. */
+  private patches(room: number, material: THREE.Material, order: number, fade: boolean): THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material> {
+    const geo = new THREE.InstancedBufferGeometry();
+    const [x0, x1, z0, z1] = fade ? [-1, 1, -1, 1] : [-1.1, 1.1, -2, 1.1];
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([x0, 0, z0, x0, 0, z1, x1, 0, z0, x1, 0, z1]), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+    geo.setIndex([0, 1, 2, 2, 1, 3]);
+    const data = new THREE.InstancedInterleavedBuffer(new Float32Array(room * 9), 9);
+    data.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('iPos', new THREE.InterleavedBufferAttribute(data, 4, 0));
+    geo.setAttribute('iBody', new THREE.InterleavedBufferAttribute(data, 4, 4));
+    if (fade) geo.setAttribute('iFade', new THREE.InterleavedBufferAttribute(data, 1, 8));
+    geo.instanceCount = 0;
+    geo.userData = { data, room };
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = order;
+    return mesh;
+  }
+
+  /** Turn a creature's genes into its body, colours and reach. */
+  private applyLook(l: ReplayLook): void {
+    const slot = l.slot;
     if (slot >= this.slots) return;
-    const u = size / 255;
+    const g = (v: number) => clamp01(v / 255);
+    const u = g(l.size);
     const mass = 0.25 + 2.75 * u * u;
-    const scale = (0.75 + 0.95 * Math.sqrt(mass)) * (0.45 + 0.55 * Math.min(1, grown / 255)) * Math.max(1, this.world.size / 400);
-    const b = build / 255;
-    this.len[slot] = scale * (1.25 - 0.45 * b);
-    this.girth[slot] = scale * (0.8 + 0.5 * b);
-    const p = pattern / 255;
-    this.col.setHSL(hue / 255, 0.3 + 0.35 * (1 - p), 0.26 + 0.38 * p);
-    this.mesh.setColorAt(slot, this.col);
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
-    // The young have not yet grown their armour or crest.
-    const adult = Math.min(1, grown / 255);
-    this.body.setXYZW(slot, (armor / 255) * adult, tail / 255, (crest / 255) * adult, p);
-    this.body.needsUpdate = true;
+    const adult = Math.min(1, l.grown / 255);
+    const seed = ((slot * 2654435761 + l.species * 40503) >>> 0) / 4294967296;
+    const swim = g(l.swim);
+    const wing = g(l.wing);
+    const hunter = ramp(0.3, 0.75, g(l.diet));
+    const biped = ramp(0.35, 0.8, wing) * (1 - 0.8 * swim);
+    const crest = g(l.crest);
+    // The young have not yet grown their armour, horns or crest, nor their full wings.
+    const grownUp = adult * adult;
+    const w = new Float32Array(GENE_TRAITS);
+    w[Trait.Slender] = clamp01(1 - 2 * g(l.build)) * (1 - 0.7 * swim);
+    w[Trait.Stocky] = clamp01(2 * g(l.build) - 1) * (1 - 0.6 * swim) * (1 - 0.6 * biped) * (1 - 0.35 * hunter);
+    w[Trait.Hunter] = hunter * (1 - 0.7 * swim) * (1 - 0.8 * biped);
+    w[Trait.Swimmer] = swim;
+    w[Trait.Wing] = wing * (0.45 + 0.55 * adult);
+    w[Trait.Biped] = biped;
+    w[Trait.LongNeck] = g(l.neck) * (1 - 0.45 * swim) * (1 - 0.5 * biped) * (0.55 + 0.45 * adult);
+    w[Trait.Young] = 1 - adult;
+    w[Trait.Tail] = g(l.tail) * (1 - 0.8 * swim) * (1 - 0.8 * biped);
+    w[Trait.Armor] = ramp(0.1, 0.9, g(l.armor)) * grownUp * (1 - 0.6 * biped);
+    w[Trait.Antlers] = ramp(0.25, 0.85, crest) * (1 - hunter) * (1 - biped) * (1 - 0.85 * swim) * grownUp;
+    w[Trait.Ridge] = ramp(0.2, 0.9, crest) * Math.max(hunter, biped * 0.8, swim * 0.6) * grownUp;
+
+    const m = this.model;
+    const j = Float32Array.from(m.base.joints);
+    let back = m.base.back;
+    let belly = m.base.belly;
+    for (let t = 0; t < GENE_TRAITS; t++) {
+      if (w[t] === 0) continue;
+      const d = m.delta[t];
+      for (let k = 0; k < j.length; k++) j[k] += d.joints[k] * w[t];
+      back += d.back * w[t];
+      belly += d.belly * w[t];
+    }
+    const [bend, tilt] = grazingReach(j);
+
+    // Coat from the hue and pattern genes, with a little of its own; markings darker on pale coats, paler on dark ones.
+    const p = g(l.pattern);
+    const own = seed * 2 - 1;
+    const hue = l.hue / 255 + own * 0.012;
+    const light = 0.26 + 0.38 * p;
+    // Greens and blues are held back a little: no fur is that vivid.
+    const cool = ramp(0.17, 0.3, hue) * (1 - ramp(0.8, 0.92, hue));
+    this.a.setHSL((hue + 1) % 1, clamp01(0.3 + 0.35 * (1 - p) + own * 0.05) * (0.95 - 0.2 * cool), light * 0.82 + own * 0.025);
+    if (light > 0.36) this.b.copy(this.a).multiplyScalar(0.2).offsetHSL(0.02, 0.06, 0);
+    else this.b.setHSL((hue + 1.04) % 1, 0.3, 0.66);
+
+    const o = slot * LOOK_TEXELS * 4;
+    const D = this.lookData;
+    D.set(w, o);
+    D.set(j.subarray(0, 23), o + 12);
+    D[o + 35] = belly;
+    D.set([this.a.r, this.a.g, this.a.b, p, this.b.r, this.b.g, this.b.b, hunter, bend, tilt, seed, ramp(0.3, 0.5, crest + 0.25 * (1 - g(l.armor)) - 0.1)], o + 36);
+    this.looks.needsUpdate = true;
+
+    this.scale[slot] = (0.75 + 0.95 * Math.sqrt(mass)) * (0.45 + 0.55 * adult) * this.unit;
+    this.swim[slot] = swim;
+    this.wing[slot] = wing;
+    const q = slot * 4;
+    this.build[q] = 0.27 + 0.09 * w[Trait.Stocky];
+    this.build[q + 1] = 0.62 + 0.15 * swim - 0.15 * biped;
+    this.build[q + 2] = back;
+    this.build[q + 3] = Math.max(0.12, j[Joint.HindHip]);
+    this.shown[slot] = 0; // a newcomer takes its pose at once rather than easing out of its predecessor's
   }
 
   /** True if the creature now drawn in this slot is the one alive in the live world. */
@@ -339,18 +351,36 @@ export class CreatureLayer {
     this.t = 0;
     this.hold = 0;
     this.applied = -1;
+    this.shown.fill(0);
+  }
+
+  /** Ground height between cell centres, so animals do not step up and down as they cross cells. */
+  private heightAt(x: number, y: number): number {
+    const size = this.world.size;
+    const cx = Math.min(size - 1.001, Math.max(0, x));
+    const cy = Math.min(size - 1.001, Math.max(0, y));
+    const ix = cx | 0;
+    const iy = cy | 0;
+    const fx = cx - ix;
+    const fy = cy - iy;
+    const i = iy * size + ix;
+    const h = this.groundY;
+    return (h(i) * (1 - fx) + h(i + 1) * fx) * (1 - fy) + (h(i + size) * (1 - fx) + h(i + size + 1) * fx) * fy;
   }
 
   /** Advance the recording and pose every creature. */
   update(dt: number): void {
     const size = this.world.size;
     const half = size / 2;
-    this.clock += dt;
-    const r = this.replay;
+    const step = this.paused ? 0 : dt; // a paused recording stands still, legs and wings included
+    this.clock += step;
+    this.uniforms.uTime.value = this.clock % 3600;
+    const r = this.frames > 0 ? this.replay : null;
     let f0 = 0;
     let f1 = 0;
     let a = 0;
-    if (r && this.frames > 0) {
+    let moving = false;
+    if (r) {
       if (!this.paused) {
         if (this.t >= this.frames - 1) {
           this.hold += dt;
@@ -360,29 +390,69 @@ export class CreatureLayer {
       f0 = Math.floor(this.t);
       f1 = Math.min(this.frames - 1, f0 + 1);
       a = this.t - f0;
+      moving = f1 !== f0;
       if (this.applied > f0) this.applied = -1;
       while (this.applied < f0) {
         this.applied++;
-        for (const l of this.looksByFrame[this.applied]) this.applyLook(l.slot, l.size, l.hue, l.pattern, l.build, l.grown, l.armor, l.tail, l.crest);
+        for (const l of this.looksByFrame[this.applied]) this.applyLook(l);
       }
     }
     const L = this.world.life;
-    const m4 = this.m4;
+    const water = this.world.stat.water;
+    const fb = Math.max(0, f0 - 1);
+    const fn = Math.min(this.frames - 1, f1 + 1);
+    const E = this.ease;
+    const P = this.pose;
+    // Smooth curve through the recorded positions, flat where a creature stops so it never overshoots.
+    const a2 = a * a;
+    const h1 = a2 * (3 - 2 * a);
+    const h2 = a * (1 - a) * (1 - a);
+    const h3 = a2 * (a - 1);
+    const d1 = 6 * a * (1 - a);
+    const d2 = 1 - 4 * a + 3 * a2;
+    const d3 = 3 * a2 - 2 * a;
+    // How far each kind of change gets toward its goal this frame.
+    const part = (rate: number) => 1 - Math.exp(-step * rate);
+    const k12 = part(12);
+    const k7 = part(7);
+    const k6 = part(6);
+    const k5 = part(5);
+    const k4 = part(4);
+    const k3 = part(3);
+    const k2 = part(2.5);
+    const k1 = part(1.3);
+    const slope = (before: number, after: number) => (before * after <= 0 ? 0 : (2 * before * after) / (before + after));
     for (let s = 0; s < this.slots; s++) {
       let x = 0;
       let y = 0;
-      let act = REPLAY_EMPTY;
-      if (r && this.frames > 0 && s < r.slots) {
+      let vx = 0;
+      let vy = 0;
+      let act: number = REPLAY_EMPTY;
+      let dying = 0;
+      if (r && s < r.slots) {
         const a0 = r.act[f0][s];
         const a1 = r.act[f1][s];
-        if (a0 !== REPLAY_EMPTY && a1 !== REPLAY_EMPTY && !(a1 & REPLAY_NEW && f1 !== f0)) {
-          x = (r.x[f0][s] + (r.x[f1][s] - r.x[f0][s]) * a) / REPLAY_SCALE;
-          y = (r.y[f0][s] + (r.y[f1][s] - r.y[f0][s]) * a) / REPLAY_SCALE;
+        if (a0 !== REPLAY_EMPTY && (!moving || (a1 !== REPLAY_EMPTY && !(a1 & REPLAY_NEW)))) {
+          const x0 = r.x[f0][s];
+          const y0 = r.y[f0][s];
+          const dx = r.x[f1][s] - x0;
+          const dy = r.y[f1][s] - y0;
+          const same = moving && !(a0 & REPLAY_NEW) && fb !== f0;
+          const next = moving && fn !== f1 && r.act[fn][s] !== REPLAY_EMPTY && !(r.act[fn][s] & REPLAY_NEW);
+          const mx0 = same ? slope(x0 - r.x[fb][s], dx) : dx;
+          const my0 = same ? slope(y0 - r.y[fb][s], dy) : dy;
+          const mx1 = next ? slope(dx, r.x[fn][s] - r.x[f1][s]) : dx;
+          const my1 = next ? slope(dy, r.y[fn][s] - r.y[f1][s]) : dy;
+          x = (x0 + dx * h1 + mx0 * h2 + mx1 * h3) / REPLAY_SCALE;
+          y = (y0 + dy * h1 + my0 * h2 + my1 * h3) / REPLAY_SCALE;
+          vx = ((dx * d1 + mx0 * d2 + mx1 * d3) / REPLAY_SCALE) * FRAMES_PER_SECOND;
+          vy = ((dy * d1 + my0 * d2 + my1 * d3) / REPLAY_SCALE) * FRAMES_PER_SECOND;
           act = a0 & 0x7f;
         } else if (a0 !== REPLAY_EMPTY && a < 0.6) {
           x = r.x[f0][s] / REPLAY_SCALE; // about to vanish: it dies before the next frame
           y = r.y[f0][s] / REPLAY_SCALE;
           act = a0 & 0x7f;
+          dying = a / 0.6;
         }
       } else if (!r && s < L.count && L.id[s] !== 0) {
         x = L.x[s];
@@ -390,86 +460,278 @@ export class CreatureLayer {
         act = L.act[s];
       }
       if (act === REPLAY_EMPTY) {
-        if (this.shown[s]) {
-          this.shown[s] = 0;
-          m4.makeScale(0, 0, 0);
-          this.mesh.setMatrixAt(s, m4);
-          this.shadows.setMatrixAt(s, m4);
-        }
+        this.shown[s] = 0;
         continue;
       }
+      const fresh = !this.shown[s];
       const wx = x - half;
       const wz = y - half;
       const cell = Math.min(size - 1, Math.max(0, y | 0)) * size + Math.min(size - 1, Math.max(0, x | 0));
-      const ground = Math.max(0, this.groundY(cell));
-      // Face the way it is travelling.
-      if (this.shown[s]) {
-        const dx = wx - this.px[s];
-        const dz = wz - this.pz[s];
-        if (dx * dx + dz * dz > 1e-5) {
-          const want = Math.atan2(dx, dz);
-          let d = want - this.heading[s];
-          d = Math.atan2(Math.sin(d), Math.cos(d));
-          this.heading[s] += d * Math.min(1, dt * 8 + 0.05);
-        }
+      const scale = this.scale[s];
+      const close = this.level[s] < 2;
+      const e = s * EASED;
+      const q = s * 4;
+
+      // The sea floor is below zero: wade where it is shallow, float where it is not.
+      const wetCell = water[cell] === Water.Ocean || water[cell] === Water.Lake;
+      const swim = this.swim[s];
+      const wing = this.wing[s];
+      const flying = AIRBORNE[act] || (wing > FLIGHT && wing > swim && water[cell] === Water.Ocean && !AFLOAT[act]);
+      let floor = close || wetCell ? this.heightAt(x, y) : this.groundY(cell);
+      let wet = 0;
+      const back = this.build[q + 2];
+      if (!flying && (floor < 0 || (wetCell && (AFLOAT[act] || water[cell] === Water.Ocean)))) {
+        const level = water[cell] === Water.Lake ? floor : 0;
+        const afloat = level - (back - (0.1 + 0.05 * swim)) * scale; // only the back shows above the surface
+        if (floor < afloat || water[cell] === Water.Lake) {
+          floor = afloat;
+          wet = 1;
+        } else wet = clamp01(-floor / Math.max(0.01, -afloat)) * 0.5 * swim;
       }
-      // Gait: legs swing faster and wider the faster it moves; head down to graze or drink; tail swings when idle or running.
-      let stride = 0;
-      let rate = 2;
+      if (floor < 0 && flying) floor = 0;
+
+      const speed = Math.sqrt(vx * vx + vy * vy);
+      const pace = speed / scale; // body lengths a second
+      let turn = 0;
+      if (speed > 0.06) {
+        let d = Math.atan2(vx, vy) - this.heading[s];
+        d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2;
+        turn = fresh ? d : d * Math.min(1, step * (3 + pace * 5));
+        this.heading[s] += turn;
+      }
+
+      // What it is doing, as a pose to ease toward.
+      let stride = clamp01(pace * 2.2);
+      let run = ramp(0.85, 1.7, pace);
       let head = 0;
-      let wag = 0.12;
-      let squash = 1;
-      let lift = 0;
+      let lying = 0;
       if (act === Act.Flee || act === Act.Hunt) {
-        stride = 1;
-        rate = 15;
-        wag = 0.06;
-        head = -0.12;
-      } else if (act === Act.Wander || act === Act.SeekFood || act === Act.SeekWater || act === Act.SeekMate || act === Act.Follow) {
-        stride = 0.55;
-        rate = 8;
-        wag = 0.15;
+        run = Math.max(run, clamp01(pace * 2.5));
+        stride = Math.max(stride, run);
+        head = act === Act.Hunt ? 0.16 : -0.12;
       } else if (act === Act.Graze || act === Act.Scavenge) {
-        stride = 0.12;
-        rate = 2.5;
-        head = 0.75 + Math.sin(this.clock * 2.3 + s) * 0.12;
-        wag = 0.22;
-      } else if (act === Act.Drink) {
-        head = 0.95;
-        wag = 0.1;
-      } else if (act === Act.Rest) {
-        squash = 0.72;
-        head = 0.35;
-        wag = 0.03;
-        rate = 0.8;
-      } else wag = 0.28;
-      this.gait[s] += dt * rate;
-      if (stride > 0.5) lift = Math.abs(Math.sin(this.gait[s])) * 0.08 * stride;
-      this.anim.setXYZW(s, this.gait[s], stride, head, wag);
+        // Heads come up now and then to look about, each in its own time, and lift to walk on.
+        const look = !close ? 0 : Math.sin(this.clock * 0.37 + s * 1.7) + Math.sin(this.clock * 0.23 + s * 0.9);
+        head = (close ? 0.96 + 0.05 * Math.sin(this.clock * 3.1 + s) : 0.96) * (1 - ramp(1.25, 1.6, look)) * (1 - 0.5 * ramp(0.2, 0.6, pace));
+      } else if (act === Act.Drink) head = 1.03;
+      else if (act === Act.Rest) {
+        lying = 1 - ramp(0.05, 0.25, pace);
+        head = 0.12;
+      } else if (act === Act.SeekMate) head = -0.35 + 0.12 * Math.sin(this.clock * 5 + s); // a proud, bobbing display
+      else if (act === Act.Idle) head = -0.08;
+      if (wet > 0.5) head = Math.min(head, -0.3 * (1 - swim));
+      if (flying) {
+        head = 0.1;
+        lying = 0;
+      }
+      const to = (i: number, v: number, f: number) => (E[e + i] += (v - E[e + i]) * (fresh ? 1 : f));
+      to(Ease.Stride, flying ? 0 : stride, k7);
+      to(Ease.Run, run, k5);
+      to(Ease.Head, head, k3);
+      to(Ease.Lying, lying, k2);
+      to(Ease.Wet, wet, k4);
+      const air = flying || E[e + Ease.Air] > 0.001 ? to(Ease.Air, flying ? 1 : 0, k2) : (E[e + Ease.Air] = 0);
+      let altitude = 0;
+      const rate = step > 0 && !fresh ? turn / step : 0;
+      if (air > 0) {
+        const high = (1.3 + 0.9 * (((s * 0.618) % 1) + 0.25 * Math.sin(this.clock * 0.6 + s))) * scale + 1.2;
+        const before = E[e + Ease.Altitude];
+        altitude = to(Ease.Altitude, flying ? high : 0, k1);
+        const climb = step > 0 && !fresh ? (altitude - before) / step : 0;
+        to(Ease.Pitch, Math.max(-0.5, Math.min(0.5, (-climb / Math.max(1, speed + scale)) * 0.8)) * air, k4);
+        // Beat hard to climb, then hold the wings still and glide.
+        const glide = ramp(-0.1, 0.5, Math.sin(this.clock * 0.55 + s * 2.1));
+        to(Ease.Beat, clamp01(1 - 0.85 * glide + climb * 0.4), k2);
+        this.flap[s] = (this.flap[s] + step * (5 + 9 / Math.sqrt(1 + scale)) * (0.35 + 0.65 * E[e + Ease.Beat])) % (Math.PI * 2);
+      } else {
+        E[e + Ease.Altitude] = 0;
+        to(Ease.Pitch, -0.22 * wet * (1 - swim), k4);
+      }
+      if (close || air > 0) {
+        // Birds bank into turns; everyone else leans a touch at speed.
+        to(Ease.Roll, Math.max(-0.9, Math.min(0.9, -rate * (0.35 * air + 0.035 * E[e + Ease.Run]))), k4);
+      } else E[e + Ease.Roll] = 0;
+      if (close) {
+        const lookAbout = Math.max(0, Math.sin(this.clock * 0.31 + s * 2.3) - 0.55) * Math.sin(this.clock * 0.77 + s * 4.1) * 1.6;
+        to(Ease.Glance, pace < 0.25 && head < 0.3 && !flying ? lookAbout : 0, k2);
+        const reach = 0.35 * scale;
+        const level = (1 - clamp01(E[e + Ease.Wet] * 2)) * (1 - air);
+        const steep = (v: number) => Math.max(-1.1, Math.min(1.1, v)) * level;
+        const f = this.flat[s] ? 1 : k6; // coming into view: stand properly at once
+        const east = this.heightAt(x + reach, y);
+        const west = this.heightAt(x - reach, y);
+        const south = this.heightAt(x, y + reach);
+        const north = this.heightAt(x, y - reach);
+        to(Ease.SlopeX, steep((east - west) / (2 * reach)), f);
+        to(Ease.SlopeZ, steep((south - north) / (2 * reach)), f);
+        // In a dip the ground rises toward the feet: stand on it rather than in it.
+        if (wet === 0) floor = Math.max(floor, (east + west) / 2, (south + north) / 2);
+      } else {
+        // Too far away to see any of this.
+        E[e + Ease.Glance] = 0;
+        E[e + Ease.SlopeX] = 0;
+        E[e + Ease.SlopeZ] = 0;
+      }
+
+      // Steps keep pace with the ground covered, so feet do not slide; swimmers and flyers keep their own beat.
+      const legs = this.build[q + 3] * 1.7;
+      const length = Math.max(0.3, legs * (1 + 1.3 * E[e + Ease.Run]));
+      const cadence = Math.min(3.4, pace / length) * (1 - E[e + Ease.Wet]) + E[e + Ease.Wet] * (0.7 + Math.min(1.2, pace * 0.6));
+      this.gait[s] = (this.gait[s] + step * cadence * Math.PI * 2) % (Math.PI * 4);
+
       this.px[s] = wx;
       this.pz[s] = wz;
-      this.py[s] = ground;
+      this.ground[s] = fresh || this.flat[s] ? floor : (this.ground[s] += (floor - this.ground[s]) * k12);
+      this.flat[s] = close ? 0 : 1;
+      const lift = this.ground[s] + altitude;
+      this.py[s] = Math.max(0, lift);
       this.shown[s] = 1;
-      this.e.set(0, this.heading[s], 0);
-      this.q.setFromEuler(this.e);
-      this.v.set(wx, ground + lift * this.girth[s] - (squash < 1 ? 0.12 * this.girth[s] : 0), wz);
-      this.sc.set(this.girth[s], this.girth[s] * squash, this.len[s]);
-      this.mesh.setMatrixAt(s, m4.compose(this.v, this.q, this.sc));
-      this.v.set(wx, ground + 0.04, wz);
-      this.sc.set(this.girth[s] * 1.1, 1, this.len[s] * 1.25);
-      this.shadows.setMatrixAt(s, m4.compose(this.v, this.q, this.sc));
+      const o = s * POSE_FLOATS;
+      P[o] = wx;
+      P[o + 1] = lift - ramp(0.15, 1, dying) * 0.1 * scale;
+      P[o + 2] = wz;
+      P[o + 3] = this.heading[s];
+      P[o + 4] = s;
+      P[o + 5] = scale;
+      P[o + 6] = E[e + Ease.SlopeX];
+      P[o + 7] = E[e + Ease.SlopeZ];
+      P[o + 8] = this.gait[s];
+      P[o + 9] = E[e + Ease.Stride] * (1 - dying);
+      P[o + 10] = E[e + Ease.Run];
+      P[o + 11] = E[e + Ease.Head];
+      P[o + 12] = Math.max(E[e + Ease.Lying], ramp(0, 0.7, dying) * 0.8);
+      P[o + 13] = E[e + Ease.Wet];
+      P[o + 14] = air;
+      P[o + 15] = E[e + Ease.Beat];
+      P[o + 16] = this.flap[s];
+      P[o + 17] = E[e + Ease.Roll] + ramp(0.2, 1, dying) * (s & 1 ? 1.25 : -1.25) * (1 - E[e + Ease.Wet]);
+      P[o + 18] = E[e + Ease.Pitch];
+      P[o + 19] = E[e + Ease.Glance];
     }
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.shadows.instanceMatrix.needsUpdate = true;
-    this.anim.needsUpdate = true;
+  }
+
+  /** Choose a body for everyone in view and hand their poses to the graphics card. */
+  private fill(camera: THREE.PerspectiveCamera, pixels: number): void {
+    this.frustum.setFromProjectionMatrix(this.m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const c = camera.matrixWorld.elements;
+    // Pixels covered by something one unit tall, one unit away.
+    const zoom = (camera.projectionMatrix.elements[5] * pixels) / 2;
+    const near = this.settings.near * this.strict;
+    const mid = this.settings.mid * this.strict;
+    const n = [0, 0, 0];
+    const P = this.pose;
+    const shade = this.shadows.geometry.userData as { data: THREE.InstancedInterleavedBuffer; room: number };
+    const wake = this.wakes.geometry.userData as { data: THREE.InstancedInterleavedBuffer; room: number };
+    const sd = shade.data.array as Float32Array;
+    const wd = wake.data.array as Float32Array;
+    const arrays = this.levels.map((l) => l.poses.array as Float32Array);
+    const rooms = this.levels.map((l) => l.room);
+    let ns = 0;
+    let nw = 0;
+    let wantNear = 0;
+    for (let s = 0; s < this.slots; s++) {
+      if (!this.shown[s]) continue;
+      const o = s * POSE_FLOATS;
+      const scale = P[o + 5];
+      this.ball.center.set(P[o], P[o + 1] + scale * 0.5, P[o + 2]);
+      this.ball.radius = scale * 1.5;
+      if (!this.frustum.intersectsSphere(this.ball)) {
+        this.level[s] = 2;
+        continue;
+      }
+      const dx = P[o] - c[12];
+      const dy = this.ball.center.y - c[13];
+      const dz = P[o + 2] - c[14];
+      const px = (scale * zoom) / Math.max(1, Math.sqrt(dx * dx + dy * dy + dz * dz));
+      // A little slack either side of the line stops bodies flickering between levels.
+      const was = this.level[s];
+      let k = px > near * (was === 0 ? 0.92 : 1.05) ? 0 : px > mid * (was <= 1 ? 0.92 : 1.05) ? 1 : 2;
+      if (k === 0) wantNear++;
+      while (k < 2 && n[k] >= rooms[k]) k++;
+      this.level[s] = k;
+      const to = arrays[k];
+      const at = n[k]++ * POSE_FLOATS;
+      for (let i = 0; i < POSE_FLOATS; i++) to[at + i] = P[o + i];
+
+      const wet = P[o + 13];
+      const q = s * 4;
+      if (wet < 0.5 && px > 1.5) {
+        const up = this.py[s] - Math.max(0, this.ground[s]);
+        const spread = 1 + 0.9 * P[o + 14];
+        const at = ns++ * 9;
+        sd[at] = P[o];
+        sd[at + 1] = Math.max(0, this.ground[s]) + 0.05 + 0.015 * scale;
+        sd[at + 2] = P[o + 2];
+        sd[at + 3] = P[o + 3];
+        sd[at + 4] = this.build[q] * scale * spread * 1.35;
+        sd[at + 5] = this.build[q + 1] * scale * 1.2;
+        sd[at + 6] = P[o + 6];
+        sd[at + 7] = P[o + 7];
+        sd[at + 8] = 0.6 / (1 + up * 0.12);
+      }
+      if (wet > 0.3 && k < 2 && nw < wake.room) {
+        const at = nw++ * 9;
+        wd[at] = P[o];
+        wd[at + 1] = this.py[s] + 0.06;
+        wd[at + 2] = P[o + 2];
+        wd[at + 3] = P[o + 3];
+        wd[at + 4] = scale;
+        wd[at + 5] = clamp01(0.15 + P[o + 9]);
+      }
+    }
+    // In a crowd, ask for a bigger size on screen before spending a detailed body on it.
+    const over = Math.max(wantNear / this.settings.nearMax, n[1] / this.settings.midMax);
+    if (over > 1) this.strict = Math.min(8, this.strict * 1.06);
+    else if (over < 0.75 && this.strict > 1) this.strict = Math.max(1, this.strict / 1.03);
+    const send = (mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>, data: THREE.InstancedInterleavedBuffer, count: number) => {
+      mesh.geometry.instanceCount = count;
+      mesh.visible = count > 0;
+      data.clearUpdateRanges();
+      if (count === 0) return;
+      data.addUpdateRange(0, count * data.stride);
+      data.needsUpdate = true;
+    };
+    this.levels.forEach((l, k) => {
+      send(l.mesh, l.poses, n[k]);
+      this.drawn[k] = n[k];
+    });
+    send(this.shadows, shade.data, ns);
+    send(this.wakes, wake.data, nw);
   }
 
   dispose(): void {
-    this.scene.remove(this.mesh, this.shadows);
-    for (const m of [this.mesh, this.shadows]) {
+    this.scene.remove(this.group);
+    if (this.scene.onBeforeRender === this.hook) this.scene.onBeforeRender = this.hadHook;
+    for (const m of [...this.levels.map((l) => l.mesh), this.shadows, this.wakes]) {
       m.geometry.dispose();
-      (m.material as THREE.Material).dispose();
-      m.dispose();
+      m.material.dispose();
     }
+    this.looks.dispose();
   }
+}
+
+/** How far to bend the neck, and tilt the head, for the muzzle to reach the ground. */
+function grazingReach(j: Float32Array): [number, number] {
+  const turn = (y: number, z: number, o: number, a: number): [number, number] => {
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const dy = y - j[o];
+    const dz = z - j[o + 1];
+    return [j[o] + dy * c - dz * s, j[o + 1] + dy * s + dz * c];
+  };
+  const face = Math.atan2(j[Joint.Head] - j[Joint.Nose], j[Joint.Nose + 1] - j[Joint.Head + 1]); // how far down it already points
+  let best: [number, number] = [0.6, 0.3];
+  let lowest = 9;
+  for (let bend = 0; bend <= 2.6; bend += 0.04) {
+    const tilt = Math.max(-1.4, Math.min(0.9, 1.0 - face - bend));
+    let [y, z] = turn(j[Joint.Nose], j[Joint.Nose + 1], Joint.Head, tilt);
+    [y, z] = turn(y, z, Joint.NeckMid, bend * 0.45);
+    [y, z] = turn(y, z, Joint.NeckBase, bend * 0.55);
+    if (y < lowest) {
+      lowest = y;
+      best = [bend, tilt];
+    }
+    if (y < 0.05) break;
+  }
+  return best;
 }
