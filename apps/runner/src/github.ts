@@ -30,6 +30,7 @@ import {
   drainCensus,
   drainEvents,
   encodeSnapshot,
+  expandWorld,
   formatWorldDate,
   MS_PER_TICK,
   step,
@@ -52,14 +53,28 @@ export const MAX_EVENTS = 6000;
 /** Daily pictures kept for every day this recent; older ones are thinned to one a week. */
 export const KEEP_ALL_DAYS = 120;
 /**
- * The island generation the engine builds. A state directory from an older era
- * cannot be continued (the terrain and the creatures' make-up changed), so its
- * world is archived and a new island is born; the chronicle and timeline carry on.
- *   1 — the first 512-cell island.
+ * The island generation the engine builds. When the state directory holds an older
+ * one, its checkpoint is archived first; the chronicle and timeline always carry on.
+ *   1 — the first 512-cell island. It cannot be continued (the terrain and the creatures'
+ *       make-up changed), so a new island is born in its place.
  *   2 — the larger 768-cell island: volcano, new biomes, mutation, speciation, hybrids and learning.
+ *   3 — the same island, still alive, on a 1024-cell map where land goes on rising from the sea.
+ *       An era 2 world is carried over with every creature and its clock; nothing restarts.
  */
-export const CURRENT_ERA = 2;
-export const WORLD_SIZE = 768;
+export const CURRENT_ERA = 3;
+/** The oldest era whose world can be carried over instead of being replaced. */
+const CONTINUES_FROM = 2;
+export const WORLD_SIZE = 1024;
+/** Share of the map's side the founding island takes; the sea around it is room to grow. */
+const FOUNDING_SHARE = 0.75;
+
+/** A brand-new growing island on a map of `size` cells. */
+function foundIsland(seed: number, size: number): World {
+  const world = expandWorld(createWorld(seed, Math.round(size * FOUNDING_SHARE)), size);
+  for (const e of world.events) if (e.type === 'genesis') e.detail.size = size;
+  seedLife(world); // creatures are on the island from the first picture, not only after the next run
+  return world;
+}
 
 export interface Meta {
   seed: number;
@@ -150,10 +165,10 @@ export class FileStore {
   meta(): Meta | null {
     return readJson<Meta | null>(this.p('meta.json'), null);
   }
-  /** Load the newest usable checkpoint; fall back to the previous one if it is damaged. */
+  /** Load the newest usable checkpoint; fall back to the previous one if it is damaged (or, if a move to a new era was cut short, to the archived one). */
   loadWorld(meta: Meta): { world: World; recovered: boolean } {
     const errors: string[] = [];
-    for (const [file, recovered] of [['world.gns.gz', false], ['previous.gns.gz', true]] as const) {
+    for (const [file, recovered] of [['world.gns.gz', false], ['previous.gns.gz', true], [`archive/era${meta.era ?? 1}-world.gns.gz`, true]] as const) {
       if (!existsSync(this.p(file))) continue;
       try {
         const world = decodeSnapshot(new Uint8Array(gunzipSync(readFileSync(this.p(file)))));
@@ -288,6 +303,32 @@ export interface DailyResult {
   missedRuns: number;
 }
 
+/**
+ * Carry a living world into the current era: keep an archive copy of it as it was, move it onto
+ * the larger map and let its island grow. Clock, creatures, chronicle and history all run on.
+ */
+function continueEra(store: FileStore, world: World, meta: Meta, now: number, size?: number): Meta {
+  const from = meta.era ?? 1;
+  const before = { size: world.size, land: world.stat.land.length };
+  mkdirSync(store.p('archive'), { recursive: true });
+  for (const f of ['world.gns.gz', 'previous.gns.gz']) {
+    // Never replace an archive: after an interrupted move these files may already hold the new era's world.
+    if (existsSync(store.p(f)) && !existsSync(store.p(`archive/era${from}-${f}`))) copyFileSync(store.p(f), store.p(`archive/era${from}-${f}`));
+  }
+  expandWorld(world, size ?? Math.round(world.size / FOUNDING_SHARE));
+  const { ox, oy } = world.geo!.base;
+  world.events.push({
+    tick: world.tick,
+    type: 'new_era',
+    significance: 5,
+    title: `Era ${CURRENT_ERA}: the sea floor stirs, and the island begins to grow`,
+    detail: { era: CURRENT_ERA, previousEra: from, previousVersion: meta.version, continues: true, size: world.size, previousSize: before.size, land: world.stat.land.length, previousLand: before.land, offsetX: ox, offsetY: oy },
+  });
+  // The checkpoint to fall back on must fit the new map too.
+  writeAtomic(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
+  return { ...meta, size: world.size, era: CURRENT_ERA, eraStartedAt: now };
+}
+
 export function runDaily(opts: DailyOptions): DailyResult {
   const now = opts.now ?? Date.now();
   const log = opts.log ?? (() => {});
@@ -320,22 +361,23 @@ export function runDaily(opts: DailyOptions): DailyResult {
   let dayEvents: { type: string; title: string; significance: number }[] = [];
   const dayRecords: DayRecord[] = [];
   let firstDayPartial = false;
+  /** Set when this run carried the world to a new era: when the era before it began. */
+  let movedSince: number | null = null;
 
-  if (meta && (meta.era ?? 1) < CURRENT_ERA) {
-    // ---- A new era: archive the old island and raise a new one, keeping the history ----
+  if (meta && (meta.era ?? 1) < CONTINUES_FROM) {
+    // ---- An era that cannot be continued: archive the old island and raise a new one, keeping the history ----
     const from = meta.era ?? 1;
     mkdirSync(store.p('archive'), { recursive: true });
     for (const f of ['world.gns.gz', 'previous.gns.gz']) {
       if (existsSync(store.p(f))) renameSync(store.p(f), store.p(`archive/era${from}-${f}`));
     }
     rmSync(store.p('replay.bin.gz'), { force: true });
-    world = createWorld(meta.seed, opts.size ?? WORLD_SIZE);
-    seedLife(world); // creatures are on the new island from the first picture, not only after the next run
+    world = foundIsland(meta.seed, opts.size ?? WORLD_SIZE);
     world.events.unshift({
       tick: 0,
       type: 'new_era',
       significance: 5,
-      title: `Era ${CURRENT_ERA}: a larger island rises from the sea, crowned by ${world.volcano.name}`,
+      title: `Era ${CURRENT_ERA}: a larger, growing island rises from the sea, crowned by ${world.volcano.name}`,
       detail: { era: CURRENT_ERA, previousEra: from, previousVersion: meta.version, size: world.size },
     });
     meta = { ...meta, size: world.size, genesisAt: now, simTick: 0, lastRunAt: now, era: CURRENT_ERA, eraStartedAt: now, replay: null };
@@ -343,8 +385,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
     log(`New era ${CURRENT_ERA}: archived the era ${from} island and created a ${world.size}×${world.size} world.`);
   } else if (!meta) {
     const seed = opts.seed ?? randomInt(1, 2 ** 31 - 1);
-    world = createWorld(seed, opts.size ?? WORLD_SIZE);
-    seedLife(world);
+    world = foundIsland(seed, opts.size ?? WORLD_SIZE);
     meta = { seed, size: world.size, genesisAt: now, version: 0, simTick: 0, lastRunAt: now, nextEventId: 1, era: CURRENT_ERA };
     status = 'genesis';
     log(`Genesis: created a ${world.size}×${world.size} world.`);
@@ -362,18 +403,30 @@ export function runDaily(opts: DailyOptions): DailyResult {
     // A world saved before its creatures were placed (an era begun by an older runner) gets them now.
     const unseeded = !world.lifeSeeded;
     if (unseeded) seedLife(world);
-    if (due < 60 && !loaded.recovered && !unseeded) {
+    /** The era the unfinished day was saved under. */
+    const era = meta.era ?? 1;
+    if (due < 60 && !loaded.recovered && !unseeded && era === CURRENT_ERA) {
       log(`World is up to date (${Math.max(0, due)} ticks due); skipping.`);
       return { status: 'skipped', version: meta.version, simTick: world.tick, ticks: 0, simMs: 0, population: world.life.alive, missedRuns };
     }
     const budget = opts.wallBudgetMs ?? 25 * 60_000;
     recorder = new ReplayRecorder();
-    const era = meta.era ?? 1;
     const carried = history.takePending(era, world.tick);
     if (carried) {
       dayCensus = carried.census;
       dayEvents = carried.events;
     } else firstDayPartial = world.tick % TICKS_PER_DAY !== 0;
+    if (era < CURRENT_ERA) {
+      // The same run then simulates whatever is due, so no day is missed or counted twice.
+      movedSince = meta.eraStartedAt ?? 0;
+      meta = continueEra(store, world, meta, now, opts.size);
+      if (world.tick % TICKS_PER_DAY === 0) {
+        // Right on midnight: the news belongs to the day about to begin.
+        const e = world.events[world.events.length - 1];
+        dayEvents.push({ type: e.type, title: e.title, significance: e.significance });
+      }
+      log(`New era ${CURRENT_ERA}: archived a copy of the era ${era} island and carried it over to a ${world.size}×${world.size} map at tick ${world.tick}.`);
+    }
     const t0 = performance.now();
     while (ticks < due) {
       // Stop exactly at each day's end so the day can be recorded as it closes.
@@ -412,7 +465,8 @@ export function runDaily(opts: DailyOptions): DailyResult {
   }
   newEvents.push(...toRows(drainEvents(world), meta));
   const { stats, births, deaths, mutations, hybrids, data } = statsWithCensus(world, runCensus);
-  const gz = store.saveWorld(world, status !== 'genesis');
+  // Just carried over: the world as it stood before this run's ticks is already kept as the previous checkpoint.
+  const gz = store.saveWorld(world, status !== 'genesis' && movedSince === null);
   if (recorder && recorder.length > 0) {
     writeAtomic(store.p('replay.bin.gz'), gzipSync(recorder.encode(), { level: 9 }));
     meta.replay = { startTick: world.tick - (recorder.length - 1) * recorder.interval, endTick: world.tick, frames: recorder.length };
@@ -421,7 +475,13 @@ export function runDaily(opts: DailyOptions): DailyResult {
     meta.replay = null;
   }
 
-  store.write('events.json', capEvents([...store.events(), ...newEvents]));
+  let chronicle = store.events();
+  if (movedSince !== null) {
+    // Places in this island's chronicle move with it, so the journal still points at the right spot.
+    const { ox, oy } = world.geo!.base;
+    chronicle = chronicle.map((e) => (e.x !== null && e.y !== null && e.realTime >= movedSince! ? { ...e, x: e.x + ox, y: e.y + oy } : e));
+  }
+  store.write('events.json', capEvents([...chronicle, ...newEvents]));
   store.write('stats.json', [...store.stats(), { version: meta.version, simTick: world.tick, realTime: now, data }].slice(-2000));
 
   // ---- Today's picture and summary ----------------------------------------

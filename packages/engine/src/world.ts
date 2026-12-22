@@ -8,7 +8,7 @@ import { SEA_LEVEL, Water, generateStaticWorld, type StaticWorld } from './world
 import { dailyStep, envStep } from './environment.ts';
 import { Life, type SpeciesInfo } from './organisms.ts';
 import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
-import type { Geology } from './geology.ts';
+import { geologyDaily, type Geology } from './geology.ts';
 import { newVolcano, volcanoDaily, type VolcanoState } from './volcano.ts';
 
 export const SNAPSHOT_SCHEMA = 4;
@@ -115,6 +115,13 @@ export function tempSuit(t: number): number {
   return 1;
 }
 
+/** Soil moisture a cell settles at in an average year: solves rain = evaporation + drainage (see envStep). */
+export function restingMoisture(stat: StaticWorld, i: number): number {
+  const t = stat.baseTemp[i];
+  const evapK = t > 0 ? t * 0.045 : 0;
+  return clamp((stat.rainBase[i] * 1.6 - evapK * 0.15) / (evapK / 255 + 0.004), stat.waterProx[i], 255);
+}
+
 export function createWorld(seed: number, size = 768): World {
   const stat = generateStaticWorld(seed, size);
   const n = size * size;
@@ -157,9 +164,7 @@ export function createWorld(seed: number, size = 768): World {
       }
       const rb = stat.rainBase[i];
       const t = stat.baseTemp[i];
-      const evapK = t > 0 ? t * 0.045 : 0;
-      // Solve rain = evap + drainage for moisture (see envStep).
-      const m = clamp((rb * 1.6 - evapK * 0.15) / (evapK / 255 + 0.004), stat.waterProx[i], 255);
+      const m = restingMoisture(stat, i);
       world.moisture[i] = Math.round(m);
       const soil = clamp(45 + 150 * valueNoise(seed + 131, x / 9, y / 9) * (1 - stat.slope[i]) + 40 * rb + 0.35 * stat.volcanic[i], 5, 255);
       world.soil[i] = Math.round(soil);
@@ -188,6 +193,7 @@ export function step(world: World, ticks: number, afterTick?: (world: World) => 
     if (world.tick % TICKS_PER_DAY === 0) {
       dailyStep(world);
       volcanoDaily(world);
+      geologyDaily(world);
       lifeDaily(world);
     }
     if (afterTick) afterTick(world);

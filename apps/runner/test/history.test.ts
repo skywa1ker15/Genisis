@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { TICKS_PER_DAY, TICKS_PER_REAL_HOUR, type DayRecord } from '@genesis/engine';
-import { runDaily, writeSite } from '../src/github.ts';
+import { CURRENT_ERA, runDaily, writeSite } from '../src/github.ts';
 import { HistoryStore, type HistoryIndex } from '../src/history.ts';
 
 const HOUR = 3_600_000;
@@ -23,7 +23,7 @@ describe('daily history', () => {
     const index: HistoryIndex = json(state, 'history/index.json');
     expect(index.lastDay).toBe(20);
     expect(index.years).toHaveLength(1);
-    expect(index.years[0]).toMatchObject({ era: 2, year: 1, records: 20, first: 1, last: 20, daily: true });
+    expect(index.years[0]).toMatchObject({ era: CURRENT_ERA, year: 1, records: 20, first: 1, last: 20, daily: true });
     const days = chunk(state, index.years[0].file);
     expect(days.map((d) => d.day)).toEqual(Array.from({ length: 20 }, (_, k) => k + 1));
     for (const d of days) {
@@ -69,7 +69,7 @@ describe('daily history', () => {
     expect(index.years[0].end.pop).toBe(all[99].pop);
 
     const store = new HistoryStore(join(state, 'history'));
-    expect(store.append(2, all.slice(0, 10).map((d) => ({ ...d, pop: -1 })), T0)).toBe(0);
+    expect(store.append(CURRENT_ERA, all.slice(0, 10).map((d) => ({ ...d, pop: -1 })), T0)).toBe(0);
     runDaily({ state, now: T0 + 35 * HOUR });
     expect(readFileSync(join(state, 'history', index.years[0].file)).equals(y1)).toBe(true);
     expect(chunk(state, index.years[1].file).map((d) => d.day)).toEqual(Array.from({ length: 45 }, (_, k) => k + 101));

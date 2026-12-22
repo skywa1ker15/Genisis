@@ -46,7 +46,15 @@ npx vite preview apps/web                            # open /timeline.html
 
 ### Eras
 
-A change to the island itself is a new **era**. When the runner finds a world from an older era it archives it (`archive/era1-world.gns.gz` on `world-data`), raises the new island from the same seed and keeps the whole chronicle, statistics and daily pictures, so the timeline runs straight through. Era 2 is a larger island (768×768) with a volcano, reefs, mangroves, savanna, alpine meadow, moorland and badlands.
+A change to the island itself is a new **era**. When the runner finds a world from an older era it first archives its checkpoint (`archive/era1-world.gns.gz` and so on, on `world-data`); the chronicle, statistics, daily history and pictures always run straight through.
+
+- **Era 1**: the first island (512×512).
+- **Era 2**: a new, larger island (768×768) with a volcano, reefs, mangroves, savanna, alpine meadow, moorland and badlands.
+- **Era 3**: the same island, still alive, on a 1024×1024 map where it goes on growing. An era 2 world is carried over with every creature, plant and record and the same clock; nothing restarts.
+
+From era 3 on, geology runs by itself. Sea floor rises along the coasts, rivers build deltas at their mouths, new islets surface offshore (and may later be joined to the island by a land bridge), and strong eruptions can send lava into the sea. Waves wear the newer shores back. New land comes up bare, with thin soil, and is colonised by wind-blown seed and by animals. Growth is about 10,000 cells a world year at first and slows as the sea fills, settling near 70% of the map; it never reaches the edge.
+
+The terrain itself is never stored. Both the runner and the viewer rebuild it from the seed and a short list of landforms (`packages/engine/src/geology.ts`, `relief.ts`), which moves on every fifth world day.
 
 ### Evolution
 

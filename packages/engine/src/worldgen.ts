@@ -1,10 +1,13 @@
 /**
  * Procedural planet generation. Everything here is a pure function of
- * (seed, size) and is never stored: both the runner and the viewer rebuild it.
+ * (seed, size, geology) and is never stored: both the runner and the viewer
+ * rebuild it. Without geology the terrain is the original, unchanging island;
+ * with it, the founding island sits inside a larger sea with all that has risen since.
  * Changes creatures make to the terrain later are stored as sparse deltas on
  * top of this base.
  */
 import type { Geology } from './geology.ts';
+import { ReliefMap, inlandGrid, reliefNodes, type Founding } from './relief.ts';
 import { clamp, fbm, hash2, smoothstep, valueNoise } from './core.ts';
 
 export const SEA_LEVEL = 0.38;
@@ -105,7 +108,23 @@ class MinHeap {
 const DX = [1, -1, 0, 0, 1, 1, -1, -1];
 const DY = [0, 0, 1, -1, 1, -1, 1, -1];
 
-export function generateStaticWorld(seed: number, size: number, geo: Geology | null = null): StaticWorld {
+interface FoundingTerrain extends Founding {
+  /** Volcano centre as a share of the map. */
+  vx: number;
+  vy: number;
+}
+let foundingCache: { seed: number; size: number; terrain: FoundingTerrain } | null = null;
+
+/** The founding island's heights, volcano included. Kept between rebuilds, since a growing island needs them again and again. */
+export function foundingTerrain(seed: number, size: number): FoundingTerrain {
+  if (foundingCache && foundingCache.seed === seed && foundingCache.size === size) return foundingCache.terrain;
+  const { height, vx, vy } = foundingHeights(seed, size);
+  const terrain = { height, vx, vy, inland: inlandGrid(height, size, SEA_LEVEL) };
+  foundingCache = { seed, size, terrain };
+  return terrain;
+}
+
+function foundingHeights(seed: number, size: number): { height: Float32Array; vx: number; vy: number } {
   const n = size * size;
   const raw = new Float32Array(n);
 
@@ -161,7 +180,6 @@ export function generateStaticWorld(seed: number, size: number, geo: Geology | n
       vy = cy;
     }
   }
-  const volcanic = new Uint8Array(n);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const ddx = x / size - vx;
@@ -176,63 +194,69 @@ export function generateStaticWorld(seed: number, size: number, geo: Geology | n
         const target = peak > height[i] ? peak : height[i];
         height[i] += (target - height[i]) * blend;
       }
-      if (d < 1.7) volcanic[i] = Math.round(255 * (1 - d / 1.7));
     }
   }
+  return { height, vx, vy };
+}
+
+/** A reader of the grown terrain's heights: used to build it, and to judge where land could rise next. */
+export function reliefMap(seed: number, size: number, geo: Geology, fullyGrown = false): ReliefMap {
+  return new ReliefMap(seed, size, SEA_LEVEL, geo, foundingTerrain(seed, geo.base.size), reliefNodes(seed, size, geo, fullyGrown));
+}
+
+export function generateStaticWorld(seed: number, size: number, geo: Geology | null = null): StaticWorld {
+  const n = size * size;
+  // The founding map: everything that scales with the island is measured against it, so the
+  // country people already know keeps its climate, rivers and slopes when the sea around it grows.
+  const base = geo?.base ?? { size, ox: 0, oy: 0 };
+  const s0 = base.size;
+  let height: Float32Array;
+  /** Height added to each cell since the founding (only for a growing island). */
+  let lifted: Float32Array | null = null;
+  let vx: number;
+  let vy: number;
+  if (geo) {
+    ({ vx, vy } = foundingTerrain(seed, s0));
+    height = new Float32Array(n);
+    lifted = new Float32Array(n);
+    const map = reliefMap(seed, size, geo);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        const was = map.before(x, y);
+        height[i] = map.at(x, y, was);
+        lifted[i] = height[i] - was;
+      }
+    }
+  } else ({ height, vx, vy } = foundingHeights(seed, size));
+
+  const volcanic = new Uint8Array(n);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const ddx = (x - base.ox) / s0 - vx;
+      const ddy = (y - base.oy) / s0 - vy;
+      const d = Math.sqrt(ddx * ddx + ddy * ddy) / VOLCANO_R;
+      if (d < 1.7) volcanic[y * size + x] = Math.round(255 * (1 - d / 1.7));
+    }
+  }
+
+  // --- Drainage: priority flood → lakes; rising land must not dam the old rivers ---
+  let filled = flood(height, size, geo !== null);
+  if (lifted && cutChannels(seed, size, height, filled, lifted)) filled = flood(height, size, true);
 
   // --- Climate statics ------------------------------------------------------
   const rainBase = new Float32Array(n);
   const baseTemp = new Float32Array(n);
   for (let y = 0; y < size; y++) {
-    const lat = y / (size - 1); // 0 = cold north, 1 = warm south
+    const lat = latitude((y - base.oy) / (s0 - 1)); // 0 = cold north, 1 = warm south
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
-      const nx = x / size;
-      const ny = y / size;
+      const nx = (x - base.ox) / s0;
+      const ny = (y - base.oy) / s0;
       const elev = Math.max(0, height[i] - SEA_LEVEL);
       const wet = fbm(seed + 71, nx * 2.1, ny * 2.1, 4);
       rainBase[i] = clamp(0.02 + (wet - 0.37) * 1.7 + elev * 0.35, 0.02, 1);
       baseTemp[i] = 4 + 32 * lat - elev * 34 + (valueNoise(seed + 89, nx * 3, ny * 3) - 0.5) * 3;
-    }
-  }
-
-  // --- Depression filling (priority flood) → lakes --------------------------
-  const filled = new Float32Array(n);
-  const seen = new Uint8Array(n);
-  const heap = new MinHeap(n);
-  for (let x = 0; x < size; x++) {
-    for (const i of [x, (size - 1) * size + x]) {
-      if (!seen[i]) {
-        seen[i] = 1;
-        filled[i] = height[i];
-        heap.push(i, height[i]);
-      }
-    }
-  }
-  for (let y = 0; y < size; y++) {
-    for (const i of [y * size, y * size + size - 1]) {
-      if (!seen[i]) {
-        seen[i] = 1;
-        filled[i] = height[i];
-        heap.push(i, height[i]);
-      }
-    }
-  }
-  const EPS = 1e-5;
-  while (heap.size > 0) {
-    const i = heap.pop();
-    const x = i % size;
-    const y = (i - x) / size;
-    for (let k = 0; k < 4; k++) {
-      const xx = x + DX[k];
-      const yy = y + DY[k];
-      if (xx < 0 || yy < 0 || xx >= size || yy >= size) continue;
-      const j = yy * size + xx;
-      if (seen[j]) continue;
-      seen[j] = 1;
-      const f = Math.max(height[j], filled[i] + EPS);
-      filled[j] = f;
-      heap.push(j, f);
     }
   }
 
@@ -249,13 +273,11 @@ export function generateStaticWorld(seed: number, size: number, geo: Geology | n
   }
 
   // --- Flow accumulation → rivers ------------------------------------------
-  const order = new Uint32Array(n);
-  for (let i = 0; i < n; i++) order[i] = i;
-  const orderArr = Array.from(order).sort((a, b) => filled[b] - filled[a] || a - b);
+  const order = highestFirst(filled);
   const acc = new Float32Array(n);
   for (let i = 0; i < n; i++) acc[i] = water[i] === Water.Ocean ? 0 : 0.3 + rainBase[i];
   for (let o = 0; o < n; o++) {
-    const i = orderArr[o];
+    const i = order[o];
     if (water[i] === Water.Ocean) continue;
     const x = i % size;
     const y = (i - x) / size;
@@ -275,8 +297,8 @@ export function generateStaticWorld(seed: number, size: number, geo: Geology | n
     if (best >= 0) acc[best] += acc[i];
   }
   const river = new Uint8Array(n);
-  const riverThreshold = 0.0011 * n;
-  const logSpan = Math.log2(n) - Math.log2(riverThreshold);
+  const riverThreshold = 0.0011 * s0 * s0;
+  const logSpan = Math.log2(s0 * s0) - Math.log2(riverThreshold);
   for (let i = 0; i < n; i++) {
     if (water[i] !== Water.Land || acc[i] < riverThreshold) continue;
     water[i] = Water.River;
@@ -286,7 +308,7 @@ export function generateStaticWorld(seed: number, size: number, geo: Geology | n
 
   // --- Slope ----------------------------------------------------------------
   const slope = new Float32Array(n);
-  const slopeScale = size / 6;
+  const slopeScale = s0 / 6;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
@@ -314,7 +336,7 @@ export function generateStaticWorld(seed: number, size: number, geo: Geology | n
       frontier.push(i);
     }
   }
-  const REACH = Math.max(4, Math.round(size / 64));
+  const REACH = Math.max(4, Math.round(s0 / 64));
   for (let d = 1; d <= REACH && frontier.length; d++) {
     const next: number[] = [];
     for (const i of frontier) {
@@ -406,12 +428,141 @@ export function generateStaticWorld(seed: number, size: number, geo: Geology | n
     waterProx,
     land,
     waterDist,
-    volcano: { x: Math.round(vx * size), y: Math.round(vy * size), r: Math.round(VOLCANO_R * size) },
+    volcano: { x: base.ox + Math.round(vx * s0), y: base.oy + Math.round(vy * s0), r: Math.round(VOLCANO_R * s0) },
     volcanic,
     shallow: Uint32Array.from(shallows),
     revision: geo?.revision ?? 0,
   };
 }
+
+/**
+ * Latitude past the founding map's northern and southern edges: the open sea keeps the far
+ * north from freezing solid and cools the far south, so new land there is still habitable.
+ */
+function latitude(lat: number): number {
+  return lat < 0 ? lat * 0.3 : lat > 1 ? 1 - (lat - 1) * 0.6 : lat;
+}
+
+/**
+ * Depression filling (priority flood): the level water would stand at in every cell. On a
+ * growing island the flood starts from the sea itself, which skips most of a wide ocean.
+ */
+function flood(height: Float32Array, size: number, fromSea: boolean): Float32Array {
+  const n = size * size;
+  const filled = new Float32Array(n);
+  const seen = new Uint8Array(n);
+  const heap = new MinHeap(n);
+  const start = (i: number) => {
+    if (seen[i]) return;
+    seen[i] = 1;
+    filled[i] = height[i];
+    heap.push(i, height[i]);
+  };
+  if (fromSea) {
+    for (let i = 0; i < n; i++) {
+      if (height[i] > SEA_LEVEL) continue;
+      seen[i] = 1;
+      filled[i] = height[i];
+      const x = i % size;
+      if ((x > 0 && height[i - 1] > SEA_LEVEL) || (x < size - 1 && height[i + 1] > SEA_LEVEL) || (i >= size && height[i - size] > SEA_LEVEL) || (i < n - size && height[i + size] > SEA_LEVEL)) heap.push(i, height[i]);
+    }
+  } else {
+    for (let x = 0; x < size; x++) for (const i of [x, (size - 1) * size + x]) start(i);
+    for (let y = 0; y < size; y++) for (const i of [y * size, y * size + size - 1]) start(i);
+  }
+  const EPS = 1e-5;
+  while (heap.size > 0) {
+    const i = heap.pop();
+    const x = i % size;
+    const y = (i - x) / size;
+    for (let k = 0; k < 4; k++) {
+      const xx = x + DX[k];
+      const yy = y + DY[k];
+      if (xx < 0 || yy < 0 || xx >= size || yy >= size) continue;
+      const j = yy * size + xx;
+      if (seen[j]) continue;
+      seen[j] = 1;
+      const f = Math.max(height[j], filled[i] + EPS);
+      filled[j] = f;
+      heap.push(j, f);
+    }
+  }
+  return filled;
+}
+
+/** Cell indices from highest to lowest, equal heights in index order (a radix sort on the float bits: heights are never negative). */
+function highestFirst(level: Float32Array): Uint32Array {
+  const n = level.length;
+  const bits = new Uint32Array(level.buffer, level.byteOffset, n);
+  let from = new Uint32Array(n);
+  let to = new Uint32Array(n);
+  for (let i = 0; i < n; i++) from[i] = i;
+  const count = new Uint32Array(2049);
+  for (let shift = 0; shift < 33; shift += 11) {
+    count.fill(0);
+    for (let i = 0; i < n; i++) count[((~bits[i] >>> shift) & 2047) + 1]++;
+    for (let k = 1; k <= 2048; k++) count[k] += count[k - 1];
+    for (let o = 0; o < n; o++) {
+      const i = from[o];
+      to[count[(~bits[i] >>> shift) & 2047]++] = i;
+    }
+    [from, to] = [to, from];
+  }
+  return from;
+}
+
+/**
+ * Rivers are older than the land rising across their mouths: they keep cutting down as it
+ * comes up. Wherever risen ground would dam a valley, cut it back along the way out,
+ * never below the founding ground. A few hollows on the new land are left as lakes.
+ */
+function cutChannels(seed: number, size: number, height: Float32Array, filled: Float32Array, lifted: Float32Array): boolean {
+  const n = size * size;
+  let cut = false;
+  for (let i = 0; i < n; i++) {
+    if (height[i] <= SEA_LEVEL || filled[i] - height[i] <= 0.004) continue;
+    const x = i % size;
+    const y = (i - x) / size;
+    // Start only from the bottom of a hollow.
+    if (height[i - 1] < height[i] || height[i + 1] <= height[i] || height[i - size] < height[i] || height[i + size] <= height[i]) continue;
+    const founded = height[i] - lifted[i];
+    if (founded <= SEA_LEVEL && valueNoise(seed + 457, x / 24, y / 24) > 0.72) continue;
+    // Follow the water out: always to the neighbour with the lowest flood level.
+    let at = i;
+    let level = height[i];
+    for (let guard = 0; guard < size * 2; guard++) {
+      let next = -1;
+      for (let k = 0; k < 8; k++) {
+        const j = at + DX[k] + DY[k] * size;
+        if (filled[j] < filled[at] && (next < 0 || filled[j] < filled[next])) next = j;
+      }
+      if (next < 0) break;
+      at = next;
+      level = Math.max(SEA_LEVEL + 0.0012, level - 2e-5);
+      if (height[at] < level) break;
+      const px = at % size;
+      const py = (at - px) / size;
+      // A valley with gentle sides rather than a slot.
+      for (let dy = -VALLEY; dy <= VALLEY; dy++) {
+        for (let dx = -VALLEY; dx <= VALLEY; dx++) {
+          const xx = px + dx;
+          const yy = py + dy;
+          if (xx < 0 || yy < 0 || xx >= size || yy >= size) continue;
+          const j = yy * size + xx;
+          if (lifted[j] <= 0) continue;
+          const floor = Math.max(level + 0.0022 * Math.sqrt(dx * dx + dy * dy), height[j] - lifted[j]);
+          if (height[j] <= floor) continue;
+          lifted[j] -= height[j] - floor;
+          height[j] = floor;
+          cut = true;
+        }
+      }
+    }
+  }
+  return cut;
+}
+/** Half-width in cells of the valleys rivers keep open through rising land. */
+const VALLEY = 7;
 
 /** x^1.375 on [0,1] using only sqrt and multiplication (bit-identical across JS engines). */
 function pow01(x: number): number {
