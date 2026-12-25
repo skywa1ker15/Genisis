@@ -11,7 +11,7 @@ import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, ty
 import { geologyDaily, type Geology } from './geology.ts';
 import { newVolcano, volcanoDaily, type VolcanoState } from './volcano.ts';
 
-export const SNAPSHOT_SCHEMA = 4;
+export const SNAPSHOT_SCHEMA = 5;
 
 export interface Storm {
   id: number;

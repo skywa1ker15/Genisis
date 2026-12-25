@@ -9,7 +9,7 @@
  */
 import { DAYS_PER_YEAR, Rng, TICKS_PER_DAY, fbm, hash2, smoothstep, valueNoise } from './core.ts';
 import { SEA_LEVEL, SHALLOW_DEPTH, Water, generateStaticWorld, reliefMap, type StaticWorld } from './worldgen.ts';
-import { RELIEF_NODES, eachNode, reliefNodes, wearNodes, type ReliefMap } from './relief.ts';
+import { eachNode, reliefGrid, reliefNodes, wearNodes, type ReliefMap } from './relief.ts';
 import { capacity, restingMoisture, tempSuit, type World } from './world.ts';
 import { canEnter, newLifeCache, refreshMaps } from './life.ts';
 import { inventName } from './organisms.ts';
@@ -51,6 +51,10 @@ export interface Geology {
   landCells: number;
   /** Lift of every landform that has finished rising (whole units at the nodes of a coarse grid; empty = none). */
   relief: number[];
+  /** Cells between those nodes (absent until the map first widens: 1/128 of the map's side). */
+  step?: number;
+  /** Cells of deep sea still ringing the map since it last widened. It silts up a cell at a time, and land can rise there afterwards. */
+  deep?: number;
   /** Cells of growth the island is due but no landform has started on yet. */
   due: number;
   /** Land and time at the last growth report. */
@@ -65,12 +69,15 @@ const REPORT_DAYS = DAYS_PER_YEAR / 4;
 const REF = 768;
 /** Land already risen when an island first begins to grow, in cells. */
 const FIRST_RISE = 93_000;
-/** New land per world year while there is plenty of sea left to fill, in cells. */
+/** New land per world year while the island is young, in cells. */
 const GROWTH_PER_YEAR = 10_500;
-/** Share of the map at which nothing new rises; wear keeps the island a little below it. */
-const FULL = 0.75;
-/** …and the span below it over which growth slows down. */
-const SLOWING = 0.17;
+/** From this many times its founding land on, the island grows ever more slowly, as the sea around it deepens. It never stops: the map widens with it. */
+const SLOWS_AT = 1.75;
+/** Share of the map that may be land before the sea around it is widened, and the share to leave it with. */
+const CROWDED = 0.5;
+const ROOMY = 0.46;
+/** Chance at each rebuild that the deep sea around a widened map retreats by a cell. */
+const SILTING = 0.3;
 /** Finished landforms are folded into the relief grid, oldest first, once the list is this long. */
 const KEEP_FORMS = 60;
 export const MAX_FORMS = 140;
@@ -98,7 +105,7 @@ function landShare(map: ReliefMap, cx: number, cy: number, r: number): number {
 
 /** Lay a landform (fully grown) over a reader's nodes, or take it off again. */
 function lay(map: ReliefMap, f: Landform, sign: 1 | -1): void {
-  eachNode(map.seed, map.size, f, 1, (n, u) => (map.nodes[n] += sign * u));
+  eachNode(map.seed, map.grid, f, 1, (n, u) => (map.nodes[n] += sign * u));
   map.refresh();
 }
 
@@ -185,7 +192,7 @@ function findIslet(geo: Geology, map: ReliefMap, rng: Rng, tick: number): Landfo
   for (let k = 0; k < 120; k++) {
     const x = rng.next() * map.size;
     const y = rng.next() * map.size;
-    const edge = Math.min(x, y, map.size - x, map.size - y);
+    const edge = Math.min(x, y, map.size - x, map.size - y) - (geo.deep ?? 0);
     if (edge < 0.1 * geo.base.size + r * 0.4) continue;
     if (landShare(map, x, y, r + 16 * L) > 0 || landShare(map, x, y, r * 0.5) > 0) continue;
     const f = newForm(geo, tick, 'islet', x, y, r, 0.5 + 0.25 * rng.next(), 0.008 + 0.01 * rng.next());
@@ -202,7 +209,7 @@ function begin(world: World, geo: Geology, map: ReliefMap): number {
   const roll = rng.next();
   const lone = geo.forms.reduce((n, f) => n + (f.kind === 'islet' && !f.joined ? 1 : 0), 0);
   let f: Landform | null = null;
-  if (roll < 0.1 && lone < 7) f = findIslet(geo, map, rng, world.tick);
+  if (roll < 0.1 && lone < 7 * (map.size / (geo.base.size / 0.75)) ** 2) f = findIslet(geo, map, rng, world.tick);
   else if (roll < 0.38) f = findDelta(geo, world, rng);
   f ??= findUplift(geo, map, rng, world.tick);
   if (!f) return 0;
@@ -388,13 +395,14 @@ function heading(world: World, x: number, y: number): string {
 /** Fold finished landforms into the relief grid. The grid holds exactly what they added, so the ground does not move. */
 export function foldForms(geo: Geology, seed: number, size: number, keep: number): void {
   let excess = geo.forms.length - keep;
+  const grid = reliefGrid(size, geo);
   for (const lastResort of [false, true]) {
     if (excess <= 0 || (lastResort && geo.forms.length <= MAX_FORMS)) return;
     geo.forms = geo.forms.filter((f) => {
       // Named islets stay on the list while they are islands in their own right.
       if (excess <= 0 || f.grown < 1 || (!lastResort && f.kind === 'islet' && !f.joined)) return true;
-      if (!geo.relief.length) geo.relief = new Array<number>(RELIEF_NODES * RELIEF_NODES).fill(0);
-      eachNode(seed, size, f, 1, (n, u) => (geo.relief[n] += u));
+      if (!geo.relief.length) geo.relief = new Array<number>(grid.nodes * grid.nodes).fill(0);
+      eachNode(seed, grid, f, 1, (n, u) => (geo.relief[n] += u));
       excess--;
       return false;
     });
@@ -414,8 +422,8 @@ function wear(world: World, geo: Geology): void {
     const shore = [[d, 0], [-d, 0], [0, d], [0, -d]].some(([ox, oy]) => stat.water[(y + oy) * size + x + ox] === Water.Ocean);
     if (!shore || map.before(x, y) > SEA_LEVEL) continue;
     if (geo.forms.some((f) => f.grown < 1 && (f.x - x) ** 2 + (f.y - y) ** 2 < f.r * f.r)) continue;
-    if (!geo.relief.length) geo.relief = new Array<number>(RELIEF_NODES * RELIEF_NODES).fill(0);
-    wearNodes(geo.relief, map.nodes, size, x, y, (18 + 14 * rng.next()) * L, 0.02 + 0.03 * rng.next());
+    if (!geo.relief.length) geo.relief = new Array<number>(map.grid.nodes ** 2).fill(0);
+    wearNodes(geo.relief, map.nodes, map.grid, x, y, (18 + 14 * rng.next()) * L, 0.02 + 0.03 * rng.next());
     return;
   }
 }
@@ -503,9 +511,17 @@ function advanceGeology(world: World, geo: Geology): void {
   wear(world, geo);
   if (rng.next() < 0.5) wear(world, geo);
   // Growth is steady over the years but comes in landforms of very different sizes.
-  const room = Math.max(0, Math.min(1, (FULL * size * size - geo.landCells) / (SLOWING * size * size)));
-  geo.due += (GROWTH_PER_YEAR * areaScale(geo) * room * REBUILD_DAYS) / DAYS_PER_YEAR;
-  if (geo.due <= 0) return;
+  const age = Math.max(1, geo.landCells / (SLOWS_AT * geo.foundedLand));
+  geo.due += ((GROWTH_PER_YEAR * areaScale(geo)) / (age * age)) * (REBUILD_DAYS / DAYS_PER_YEAR);
+  if (geo.deep && rng.next() < SILTING) {
+    // Coasts that the old edge of the map held back come up as the deep water retreats: part of the same growth.
+    geo.deep--;
+    geo.due -= 0.8 * (size - 2 * geo.deep);
+  }
+  if (geo.due <= 0) {
+    geo.due = Math.round(geo.due);
+    return;
+  }
   const map = reliefMap(seed, size, geo, true);
   for (let k = 0; k < 3 && geo.due > 0; k++) geo.due -= begin(world, geo, map);
   // Where no room is left, growth is not saved up.
@@ -569,7 +585,71 @@ export function expandWorld(world: World, size: number): World {
   if (world.geo) throw new Error('this world is already growing');
   if (size <= from) throw new Error(`cannot expand a ${from}-cell map to ${size}`);
   const geo = firstGeology(world.seed, size, from, world.tick, world.stat.land.length);
-  const { ox, oy } = geo.base;
+  const was = relocate(world, size, geo.base.ox);
+  world.geo = geo;
+  settle(world, was, generateStaticWorld(world.seed, size, geo));
+  geo.landCells = world.stat.land.length;
+  geo.reported.land = geo.landCells;
+  watchIslets(world, false);
+  // The land already risen has had a little time: open patches of pioneer plants, thickest where
+  // the ground is kindest, with bare sand between them.
+  for (const i of world.stat.land) {
+    if (was[i] !== Water.Ocean || world.stat.water[i] !== Water.Land) continue;
+    const x = i % size;
+    const y = (i - x) / size;
+    const patch = smoothstep(0.42, 0.75, fbm(world.seed + 467, x / 26, y / 26, 3)) * (0.35 + 0.65 * hash2(world.seed + 479, x, y));
+    const k = capacity(world.stat, i, world.moisture[i], world.soil[i]) * Math.min(1, tempSuit(world.stat.baseTemp[i]) * 1.6);
+    if (k > 30 && patch > 0.05) world.vegetation[i] = Math.round(Math.min(k, 150) * patch * 0.7);
+  }
+  refreshMaps(world, true);
+  return world;
+}
+
+/** How many cells of open sea a growing island's map is due on every side (0 = it has room enough). */
+export function seaDue(world: World): number {
+  const { geo, size } = world;
+  if (!geo || world.stat.land.length <= CROWDED * size * size) return 0;
+  // Whole steps of the relief grid, so the ground already there does not move.
+  const { step } = reliefGrid(size, geo);
+  return Math.ceil((Math.sqrt(world.stat.land.length / ROOMY) - size) / 2 / step) * step;
+}
+
+/** Widen the sea around a growing island by `margin` cells on every side, so that it never runs out of room. Everything on it keeps its place. */
+export function widenMap(world: World, margin: number): World {
+  const { geo, size: from } = world;
+  if (!geo) throw new Error('only a growing island has a map that can widen');
+  const { step, nodes } = reliefGrid(from, geo);
+  if (margin <= 0 || margin % step !== 0) throw new Error(`the map can only widen by whole steps of ${step} cells`);
+  const size = from + margin * 2;
+  const was = relocate(world, size, margin);
+  const k = margin / step;
+  if (geo.relief.length) {
+    const wide = nodes + k * 2;
+    const relief = new Array<number>(wide * wide).fill(0);
+    for (let y = 0; y < nodes; y++) for (let x = 0; x < nodes; x++) relief[(y + k) * wide + x + k] = geo.relief[y * nodes + x];
+    geo.relief = relief;
+  }
+  geo.step = step;
+  geo.deep = (geo.deep ?? 0) + margin;
+  geo.base = { size: geo.base.size, ox: geo.base.ox + margin, oy: geo.base.oy + margin };
+  for (const f of geo.forms) {
+    f.x += margin;
+    f.y += margin;
+  }
+  geo.revision++;
+  settle(world, was, generateStaticWorld(world.seed, size, geo));
+  geo.landCells = world.stat.land.length;
+  watchIslets(world, true);
+  return world;
+}
+
+/**
+ * Move everything in a world onto a map of `size` cells, `ox` cells in from its edges. The terrain
+ * itself is not touched: the caller settles the world on it, given what each cell was before.
+ */
+function relocate(world: World, size: number, ox: number): Uint8Array {
+  const from = world.size;
+  const oy = ox;
   const n = size * size;
   const cell = (i: number) => (Math.floor(i / from) + oy) * size + (i % from) + ox;
   const moved = (src: Uint8Array, fill: number) => {
@@ -612,23 +692,7 @@ export function expandWorld(world: World, size: number): World {
   }
   const tOffset = world.cache.tOffset;
   world.size = size;
-  world.geo = geo;
   world.cache = newLifeCache(size);
   world.cache.tOffset = tOffset;
-  settle(world, was, generateStaticWorld(world.seed, size, geo));
-  geo.landCells = world.stat.land.length;
-  geo.reported.land = geo.landCells;
-  watchIslets(world, false);
-  // The land already risen has had a little time: open patches of pioneer plants, thickest where
-  // the ground is kindest, with bare sand between them.
-  for (const i of world.stat.land) {
-    if (was[i] !== Water.Ocean || world.stat.water[i] !== Water.Land) continue;
-    const x = i % size;
-    const y = (i - x) / size;
-    const patch = smoothstep(0.42, 0.75, fbm(world.seed + 467, x / 26, y / 26, 3)) * (0.35 + 0.65 * hash2(world.seed + 479, x, y));
-    const k = capacity(world.stat, i, world.moisture[i], world.soil[i]) * Math.min(1, tempSuit(world.stat.baseTemp[i]) * 1.6);
-    if (k > 30 && patch > 0.05) world.vegetation[i] = Math.round(Math.min(k, 150) * patch * 0.7);
-  }
-  refreshMaps(world, true);
-  return world;
+  return was;
 }

@@ -32,6 +32,8 @@ import {
   drainEvents,
   encodeSnapshot,
   expandWorld,
+  seaDue,
+  widenMap,
   formatWorldDate,
   step,
   type World,
@@ -51,8 +53,13 @@ const HOUR = 3_600_000;
 /** How fast the world runs: ten world years (1,000 days) per real day. */
 export const WORLD_YEARS_PER_REAL_DAY = 10;
 export const PACE = (WORLD_YEARS_PER_REAL_DAY * TICKS_PER_YEAR) / 24; // 6 000 ticks per real hour
-/** Most events kept in the chronicle file (oldest routine events go first). */
-export const MAX_EVENTS = 6000;
+/**
+ * Events in the chronicle file before the oldest routine ones make way. Notable events are never
+ * dropped, and every day's own events stay in the history for good.
+ */
+export const ROUTINE_EVENTS = 6000;
+/** Largest statistics file, in bytes: GitHub refuses files over 100 MB. The history keeps every day beyond it. */
+const STATS_BYTES = 40e6;
 /** Daily pictures kept for every day this recent; older ones are thinned to one a week. */
 export const KEEP_ALL_DAYS = 120;
 /**
@@ -226,11 +233,11 @@ export class FileStore {
 }
 
 /** Keep the chronicle bounded: drop the oldest routine events first, never the significant ones unless unavoidable. */
-export function capEvents(events: EventRow[], max = MAX_EVENTS): EventRow[] {
+export function capEvents(events: EventRow[], max = ROUTINE_EVENTS): EventRow[] {
   if (events.length <= max) return events;
   let excess = events.length - max;
   const drop = new Set<number>();
-  for (let sig = 1; sig <= 5 && excess > 0; sig++) {
+  for (let sig = 1; sig <= 3 && excess > 0; sig++) {
     for (const e of events) {
       if (excess === 0) break;
       if (e.significance === sig && !drop.has(e.id)) {
@@ -282,6 +289,20 @@ function statsWithCensus(world: World, census: Census): { stats: ReturnType<type
     hybrids: census.hybrids,
     data: { ...stats, census: { births, deaths, kills: census.kills, mutations: census.mutations, hybrids: census.hybrids } },
   };
+}
+
+/** Keep each run's figures for the kinds alive or lost in it (every kind that ever lived is in the checkpoint), and as many runs as one file can hold. */
+export function fitStats(rows: StatRow[], max = STATS_BYTES): StatRow[] {
+  const out: StatRow[] = [];
+  let bytes = 0;
+  for (let k = rows.length - 1; k >= 0; k--) {
+    const data = rows[k].data as { species?: { id: number; population: number }[]; census?: { deaths: Record<string, unknown> } };
+    const row = data.species ? { ...rows[k], data: { ...data, species: data.species.filter((s) => s.population > 0 || String(s.id) in (data.census?.deaths ?? {})) } } : rows[k];
+    bytes += JSON.stringify(row).length;
+    if (bytes > max) break;
+    out.push(row as StatRow);
+  }
+  return out.reverse();
 }
 
 function toRows(events: WorldEvent[], meta: Meta): EventRow[] {
@@ -388,6 +409,8 @@ export function runDaily(opts: DailyOptions): DailyResult {
   let firstDayPartial = false;
   /** Set when this run carried the world to a new era: when the era before it began. */
   let movedSince: number | null = null;
+  /** Cells of sea added on every side of the map in this run. */
+  let widenedBy = 0;
 
   if (meta && (meta.era ?? 1) < CONTINUES_FROM) {
     // ---- An era that cannot be continued: archive the old island and raise a new one, keeping the history ----
@@ -440,7 +463,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
       log(`World is up to date (${Math.max(0, due)} ticks due); skipping.`);
       return { status: 'skipped', version: meta.version, simTick: world.tick, ticks: 0, simMs: 0, population: world.life.alive, missedRuns };
     }
-    const budget = opts.wallBudgetMs ?? 40 * 60_000;
+    const budget = opts.wallBudgetMs ?? 5 * HOUR;
     recorder = new ReplayRecorder();
     const carried = history.takePending(era, world.tick);
     if (carried) {
@@ -457,6 +480,17 @@ export function runDaily(opts: DailyOptions): DailyResult {
         dayEvents.push({ type: e.type, title: e.title, significance: e.significance });
       }
       log(`New era ${CURRENT_ERA}: archived a copy of the era ${era} island and carried it over to a ${world.size}×${world.size} map at tick ${world.tick}.`);
+    }
+    // The island never runs out of sea to grow into. Between runs only, so that one recording never spans two maps.
+    const margin = due > 0 ? seaDue(world) : 0;
+    if (margin > 0) {
+      const from = world.size;
+      widenMap(world, margin);
+      meta.size = world.size;
+      widenedBy = margin;
+      // The checkpoint to fall back on must fit the new map too.
+      writeAtomic(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
+      log(`The sea around the island widened: the map is now ${world.size} cells across (it was ${from}).`);
     }
     const t0 = performance.now();
     while (ticks < due) {
@@ -497,7 +531,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
   newEvents.push(...toRows(drainEvents(world), meta));
   const { stats, births, deaths, mutations, hybrids, data } = statsWithCensus(world, runCensus);
   // Just carried over: the world as it stood before this run's ticks is already kept as the previous checkpoint.
-  const gz = store.saveWorld(world, status !== 'genesis' && movedSince === null);
+  const gz = store.saveWorld(world, status !== 'genesis' && movedSince === null && widenedBy === 0);
   if (recorder && recorder.length > 0) {
     writeAtomic(store.p('replay.bin.gz'), gzipSync(recorder.encode(), { level: 9 }));
     meta.replay = { startTick: world.tick - (recorder.length - 1) * recorder.interval, endTick: world.tick, frames: recorder.length };
@@ -512,8 +546,13 @@ export function runDaily(opts: DailyOptions): DailyResult {
     const { ox, oy } = world.geo!.base;
     chronicle = chronicle.map((e) => (e.x !== null && e.y !== null && e.realTime >= movedSince! ? { ...e, x: e.x + ox, y: e.y + oy } : e));
   }
+  if (widenedBy) {
+    // The island's own places, from its beginning, move with it here as well.
+    const begins = chronicle.map((e) => e.type === 'genesis' || (e.type === 'new_era' && !e.detail.continues)).lastIndexOf(true);
+    chronicle = chronicle.map((e, k) => (k >= begins && e.x !== null && e.y !== null ? { ...e, x: e.x + widenedBy, y: e.y + widenedBy } : e));
+  }
   store.write('events.json', capEvents([...chronicle, ...newEvents]));
-  store.write('stats.json', [...store.stats(), { version: meta.version, simTick: world.tick, realTime: now, data }].slice(-2000));
+  store.write('stats.json', fitStats([...store.stats(), { version: meta.version, simTick: world.tick, realTime: now, data }]));
 
   // ---- Today's picture and summary ----------------------------------------
   const image = `days/${date}.png`;
@@ -593,7 +632,7 @@ export function writeSite(stateDir: string, site: string): void {
   };
   writeFileSync(join(site, 'head.json'), JSON.stringify(head));
   writeFileSync(join(site, 'events.json'), JSON.stringify(store.events().reverse()));
-  writeFileSync(join(site, 'stats.json'), JSON.stringify(store.stats().slice(-400)));
+  writeFileSync(join(site, 'stats.json'), JSON.stringify(fitStats(store.stats().slice(-400), 8e6)));
   writeFileSync(join(site, 'runs.json'), JSON.stringify(store.runs().reverse()));
   writeFileSync(join(site, 'days.json'), JSON.stringify(store.days()));
   for (const f of readdirSync(join(stateDir, 'days'))) if (f.endsWith('.png')) copyFileSync(join(stateDir, 'days', f), join(site, 'days', f));
@@ -666,7 +705,7 @@ export async function importFromSql(sql: SqlExecutor, stateDir: string, log: (m:
       data: JSON.parse(String(r.data)),
     }));
     store.write('events.json', capEvents(events));
-    store.write('stats.json', stats.slice(-2000));
+    store.write('stats.json', fitStats(stats));
     store.write('runs.json', []);
     store.write('days.json', []);
     store.write('meta.json', {

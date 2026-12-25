@@ -22,7 +22,7 @@ A persistent, autonomous artificial world. It lives on GitHub, advances about ei
 The workflow **Daily island** (`.github/workflows/island.yml`) runs about every 3 hours, and also on demand. GitHub's own schedule is unreliable on a quiet repository, so each run starts the **Island timer** workflow (`.github/workflows/island-timer.yml`), which waits just under 3 hours and then starts the next run. The 20-minute schedule stays as a backup, and a quick `due` job skips it unless 4 hours have passed since the last run:
 
 1. Checks out the `world-data` branch, which holds the whole world as plain files: the checkpoint (`world.gns.gz`, plus `previous.gns.gz` for recovery), the chronicle, statistics, run log and one picture of the island per day.
-2. Simulates the world up to "now" — ten world years per real day, so each run advances a little over a year. The day's picture and statistics are updated by each run. Missed time is made up by the next runs: one run simulates up to three real days' worth, or 40 minutes of computing, whichever comes first.
+2. Simulates the world up to "now" — ten world years per real day, so each run advances a little over a year. The day's picture and statistics are updated by each run. Missed time is made up by the next runs: one run simulates up to three real days' worth, or 5 hours of computing, whichever comes first.
 3. Draws today's top-down picture of the island (terrain, vegetation, water, fires, storms and every creature) as a PNG.
 4. Saves everything back to `world-data` as a single commit, so the branch never grows without bound.
 5. Builds the static app and publishes it, with the world data, to GitHub Pages.
@@ -50,15 +50,15 @@ A change to the island itself is a new **era**. When the runner finds a world fr
 
 - **Era 1**: the first island (512×512).
 - **Era 2**: a new, larger island (768×768) with a volcano, reefs, mangroves, savanna, alpine meadow, moorland and badlands.
-- **Era 3**: the same island, still alive, on a 1024×1024 map where it goes on growing. An era 2 world is carried over with every creature, plant and record and the same clock; nothing restarts.
+- **Era 3**: the same island, still alive, on a map that began at 1024×1024 and widens as the island grows. An era 2 world is carried over with every creature, plant and record and the same clock; nothing restarts.
 
-From era 3 on, geology runs by itself. Sea floor rises along the coasts, rivers build deltas at their mouths, new islets surface offshore (and may later be joined to the island by a land bridge), and strong eruptions can send lava into the sea. Waves wear the newer shores back. New land comes up bare, with thin soil, and is colonised by wind-blown seed and by animals. Growth is about 10,000 cells a world year at first and slows as the sea fills, settling near 70% of the map; it never reaches the edge.
+From era 3 on, geology runs by itself. Sea floor rises along the coasts, rivers build deltas at their mouths, new islets surface offshore (and may later be joined to the island by a land bridge), and strong eruptions can send lava into the sea. Waves wear the newer shores back. New land comes up bare, with thin soil, and is colonised by wind-blown seed and by animals. Growth is about 10,000 cells a world year while the island is young and slows as it gets larger, but never stops: once land covers half the map, the next run widens the sea around it (`widenMap`), so there is no largest size.
 
 The terrain itself is never stored. Both the runner and the viewer rebuild it from the seed and a short list of landforms (`packages/engine/src/geology.ts`, `relief.ts`), which moves on every fifth world day.
 
 ### Evolution
 
-Every birth copies the parents' genes with occasional errors (the rate is itself a gene). Nothing about the outcome is scripted: a trait spreads only if the animals that carry it leave more young. Creatures also learn in life (foraging and hunting skill, wariness after escapes, where water was found) and pass some of it to their young.
+There is no most for animals or for kinds: food, water, room and hunters set the numbers. Every birth copies the parents' genes with occasional errors (the rate is itself a gene). Nothing about the outcome is scripted: a trait spreads only if the animals that carry it leave more young. Creatures also learn in life (foraging and hunting skill, wariness after escapes, where water was found) and pass some of it to their young.
 
 Three limb genes open different ways of living. The first steps help a little, and each has its price:
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   Life, SEA_LEVEL, TICKS_PER_DAY, Water, createWorld, decodeSnapshot, encodeSnapshot, expandWorld, foldForms, generateStaticWorld,
-  geologyDaily, step, type StaticWorld, type World,
+  geologyDaily, seaDue, step, widenMap, ReplayRecorder, decodeReplay, type StaticWorld, type World,
 } from '../src/index.ts';
 
 const hashBytes = (b: Uint8Array) => { let h = 2166136261; for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i], 16777619); return h >>> 0; };
@@ -155,6 +155,57 @@ describe('growing island', () => {
     expect(land[12]).toBeLessThan(128 * 128 * 0.75);
     expect(seen.has('land_growth')).toBe(true);
     expect(seen.has('islet')).toBe(true);
+  });
+
+  it('widens the sea around the island without disturbing anything on it', () => {
+    const w = grown();
+    const m = 8;
+    const twin = decodeSnapshot(encodeSnapshot(w));
+    const [old, alive, land] = [w.stat, w.life.alive, w.stat.land.length];
+    widenMap(w, m);
+    expect([w.size, w.life.alive, w.geo!.base.ox]).toEqual([144, alive, twin.geo!.base.ox + m]);
+    expect(borderIsSea(w.stat)).toBe(true);
+    let changed = 0;
+    for (const i of old.land) if (w.stat.water[(Math.floor(i / 128) + m) * 144 + (i % 128) + m] !== old.water[i]) changed++;
+    expect(changed / land).toBeLessThan(0.005);
+    expect(Math.abs(w.stat.land.length - land) / land).toBeLessThan(0.01); // no coast springs up at once
+    let moved = 0;
+    for (let s = 0; s < w.life.count; s++) if (w.life.id[s] && Math.abs(w.life.x[s] - twin.life.x[s] - m) > 0.01) moved++;
+    expect(moved / alive).toBeLessThan(0.01);
+
+    // A widened world saves, resumes and goes on exactly like any other.
+    const again = decodeSnapshot(encodeSnapshot(w));
+    expect(terrain(again.stat)).toEqual(terrain(w.stat));
+    step(w, TICKS_PER_DAY * 11);
+    step(again, TICKS_PER_DAY * 11);
+    expect(hashBytes(encodeSnapshot(again))).toBe(hashBytes(encodeSnapshot(w)));
+  }, 60_000);
+
+  it('asks for more sea once land covers half the map, however large it already is', () => {
+    const w = grown();
+    const full = { ...w, stat: { ...w.stat, land: new Uint32Array(Math.ceil(128 * 128 * 0.6)) } } as unknown as World;
+    const m = seaDue(full);
+    expect(m).toBeGreaterThan(0);
+    expect(full.stat.land.length / (128 + 2 * m) ** 2).toBeLessThan(0.5);
+    expect(seaDue({ ...w, stat: { ...w.stat, land: new Uint32Array(100) } } as unknown as World)).toBe(0);
+  });
+
+  it('records positions on maps wider than 1,024 cells and kinds past number 65,535', () => {
+    const w = grown();
+    const s = w.life.id.findIndex((id) => id !== 0);
+    w.life.species[s] = 70_001;
+    w.life.sireSp[s] = 70_002;
+    const kept = decodeSnapshot(encodeSnapshot(w));
+    expect([kept.life.species[s], kept.life.sireSp[s]]).toEqual([70_001, 70_002]);
+    w.life.x[s] = 2900.5;
+    const wide = { ...w, size: 3000, tick: 5 } as World;
+    const rec = new ReplayRecorder();
+    // Only what the recorder itself reads: where it stands does not matter to the format.
+    wide.stat = { ...w.stat, water: new Uint8Array(3000 * 3000) } as StaticWorld;
+    rec.capture(wide);
+    const r = decodeReplay(rec.encode());
+    expect(r.looks.find((l) => l.slot === s)!.species).toBe(70_001);
+    expect(r.x[0][s] / r.scale).toBeCloseTo(2900.5, 1);
   });
 });
 

@@ -47,7 +47,7 @@ export interface HistoryIndex {
   lastTick: number;
   biomes: string[];
   deathCauses: string[];
-  /** Side of each era's square map, in cells (for placing creatures on the daily picture). */
+  /** Side of each era's square map when it began, in cells. Later records carry their own `size`: a growing island's map widens. */
   sizes: Record<string, number>;
   years: YearEntry[];
 }
@@ -146,7 +146,7 @@ export class HistoryStore {
   append(era: number, records: DayRecord[], now: number, size?: number): number {
     const index = this.index();
     index.sizes ??= {};
-    if (size) index.sizes[String(era)] = size;
+    if (size) index.sizes[String(era)] ??= size;
     let newest = index.years.filter((y) => y.era === era).reduce((a, y) => Math.max(a, y.last), 0);
     const fresh: DayRecord[] = [];
     for (const r of [...records].sort((a, b) => a.day - b.day)) {

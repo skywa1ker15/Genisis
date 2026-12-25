@@ -470,7 +470,8 @@ export class GroundMaps {
     this.uniforms.tRelief.value = reliefMap(H, size, tier === 'low' ? 1 : 4);
     this.uniforms.tFresh.value = freshMap(world, H, hscale);
     // Phones on low quality paint every second cell.
-    this.step = tier === 'low' && size > 512 ? 2 : 1;
+    // …and wider ones as the map widens, so the picture never outgrows the device.
+    this.step = tier === 'low' && size > 512 ? Math.max(2, Math.ceil(size / 800)) : Math.ceil(size / 2048);
     const m = Math.floor(size / this.step);
     this.albedo = dataMap(new Uint8Array(m * m * 4), m, true, tier === 'low' ? 1 : 4);
     this.mat = dataMap(new Uint8Array(m * m * 4), m, true, tier === 'low' ? 1 : 4);

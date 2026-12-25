@@ -22,8 +22,6 @@ import { regionName } from './describe.ts';
 import { Act, BODY_PLANS, CAN_FLY, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
 import { capacity, type World } from './world.ts';
 
-/** Most animals alive at once: keeps a run and the viewer affordable however rich the island grows. */
-export const MAX_ORGANISMS = 22_000;
 /** Energy from one unit of vegetation, before digestion efficiency. */
 const VEG_ENERGY = 2;
 /** Energy held by one unit of carrion. */
@@ -134,8 +132,7 @@ export function seedLife(world: World): void {
         const x = cx + rng.range(-5, 5);
         const y = cy + rng.range(-5, 5);
         if (!walkable(world, x, y)) continue;
-        const s = life.alloc(MAX_ORGANISMS);
-        if (s < 0) break;
+        const s = life.alloc();
         const o = s * GENES;
         for (let g = 0; g < GENES; g++) {
           // Founders are not clones: each varies a little around its kind.
@@ -625,8 +622,7 @@ function giveBirth(world: World, m: number): void {
   for (let c = 0; c < n; c++) {
     // Mismatched genomes often fail to develop: hybrids are born in smaller numbers.
     if (crossed && rng.next() < 0.4) continue;
-    const s = L.alloc(MAX_ORGANISMS);
-    if (s < 0) break;
+    const s = L.alloc();
     // `alloc` may have grown the arrays, so index them afresh.
     const G = L.genome;
     const M = L.mate;
@@ -679,8 +675,6 @@ function hybridSpecies(world: World, a: number, b: number, mother: number): numb
   const [lo, hi] = a < b ? [a, b] : [b, a];
   const existing = world.species.find((sp) => sp.hybridOf && sp.hybridOf[0] === lo && sp.hybridOf[1] === hi && sp.extinctTick === null);
   if (existing) return existing.id;
-  // No room for another kind: the young are raised as their mother's kind.
-  if (world.species.filter((sp) => sp.extinctTick === null).length >= MAX_LIVING_SPECIES) return a;
   const A = world.species.find((sp) => sp.id === a)!;
   const B = world.species.find((sp) => sp.id === b)!;
   const L = world.life;
@@ -715,8 +709,6 @@ function newSpecies(world: World, name: string, founder: number[], parent: numbe
   return info;
 }
 
-/** Most kinds alive at once; beyond this, new lineages wait for room. */
-export const MAX_LIVING_SPECIES = 64;
 /** How far a population's average genome must move from its kind's founding genome to count as a new kind. */
 export const SPECIATION_MEAN = 7;
 /** …or how far any single trait must move. */
@@ -735,8 +727,7 @@ const SAME_KIND = 9;
 const ABSORB = 13;
 /** Regions per side used to find isolated populations: about 128 cells each. */
 const REGION_CELLS = 128;
-/** Separate small islands tracked at once (the largest ones), and the least land that counts as one. */
-const MAX_ISLES = 40;
+/** The least land that counts as an island of its own. */
 const ISLE_CELLS = 24;
 
 /** How far an average genome has moved from a founder: mean over functional genes, and the largest single move. */
@@ -756,13 +747,18 @@ function divergence(mean: ArrayLike<number>, mo: number, founder: number[]): { a
 }
 const diverged = (d: { avg: number; max: number }) => d.avg >= SPECIATION_MEAN || d.max >= SPECIATION_TRAIT;
 
-const islesOf = new WeakMap<World['stat'], Uint8Array>();
-/** Label every island but the largest (1..MAX_ISLES, 0 elsewhere); worked out once per terrain. */
-function isles(world: World): Uint8Array {
+interface Isles {
+  /** 1..count on every island but the largest, 0 elsewhere. */
+  map: Uint16Array;
+  count: number;
+}
+const islesOf = new WeakMap<World['stat'], Isles>();
+/** Label every island but the largest; worked out once per terrain. */
+function isles(world: World): Isles {
   const { stat, size } = world;
   const known = islesOf.get(stat);
   if (known) return known;
-  const out = new Uint8Array(size * size);
+  const map = new Uint16Array(size * size);
   const label = new Int32Array(size * size);
   const found: { id: number; cells: number }[] = [];
   const stack: number[] = [];
@@ -786,9 +782,11 @@ function isles(world: World): Uint8Array {
     found.push({ id, cells });
   }
   found.sort((a, b) => b.cells - a.cells || a.id - b.id);
-  const rank = new Uint8Array(found.length + 1);
-  for (let r = 1; r < found.length && r <= MAX_ISLES; r++) if (found[r].cells >= ISLE_CELLS) rank[found[r].id] = r;
-  if (found.length > 1) for (let i = 0; i < label.length; i++) if (label[i]) out[i] = rank[label[i]];
+  const rank = new Uint16Array(found.length + 1);
+  let count = 0;
+  for (let r = 1; r < found.length && found[r].cells >= ISLE_CELLS; r++) rank[found[r].id] = ++count;
+  if (count) for (let i = 0; i < label.length; i++) if (label[i]) map[i] = rank[label[i]];
+  const out = { map, count };
   islesOf.set(stat, out);
   return out;
 }
@@ -805,18 +803,16 @@ const planOf = (L: Life, s: number) => BODY_PLANS.indexOf(bodyPlan(L.genome.suba
 function speciate(world: World, pops: Map<number, number>): void {
   const L = world.life;
   const size = world.size;
-  let living = 0;
-  for (const sp of world.species) if (sp.extinctTick === null && (pops.get(sp.id) ?? 0) > 0) living++;
   const index = new Map<number, number>();
   // Only established kinds split: a sizeable population, half a year or more old.
   const candidates = world.species.filter((sp) => sp.extinctTick === null && (pops.get(sp.id) ?? 0) >= 100 && world.tick - sp.originTick >= TICKS_PER_DAY * 50);
   if (!candidates.length) return;
   candidates.forEach((sp, k) => index.set(sp.id, k));
-  const isle = isles(world);
+  const { map: isle, count: isleCount } = isles(world);
   const side = Math.max(6, Math.ceil(size / REGION_CELLS));
   const RR = side * side;
   // Groups per kind: mainland regions, then small islands, then body plans, then the whole kind.
-  const PLANS = RR + MAX_ISLES + 1;
+  const PLANS = RR + isleCount + 1;
   const ALL = PLANS + BODY_PLANS.length;
   const slots = ALL + 1;
   const sums = new Float64Array(candidates.length * slots * GENES);
@@ -845,7 +841,6 @@ function speciate(world: World, pops: Map<number, number>): void {
 
   const means = kindMeans(world);
   for (const sp of candidates) {
-    if (living >= MAX_LIVING_SPECIES) return;
     const k = index.get(sp.id)!;
     const pop = counts[k * slots + ALL];
     // ---- The whole kind has changed ----
@@ -901,7 +896,6 @@ function speciate(world: World, pops: Map<number, number>): void {
     info.peak = info.markPop = group.length;
     pops.set(info.id, group.length);
     pops.set(sp.id, pop - group.length);
-    living++;
     announce(world, 'speciation', `A new kind has arisen from the ${sp.name}: the ${info.name}`, sp, info, local, bestD, group.length, sp.founder);
     return; // one split at a time; others can follow at the next check
   }

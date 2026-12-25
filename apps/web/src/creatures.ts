@@ -6,7 +6,7 @@
  * entered the recording. Nothing here decides what a creature does.
  */
 import * as THREE from 'three';
-import { ACT_NAMES, Act, GENES, Gene, REPLAY_EMPTY, REPLAY_NEW, REPLAY_SCALE, Water, type Replay, type ReplayLook, type World } from '@genesis/engine';
+import { ACT_NAMES, Act, GENES, Gene, REPLAY_EMPTY, REPLAY_NEW, Water, type Replay, type ReplayLook, type World } from '@genesis/engine';
 import { GENE_TRAITS, Joint, Trait, creatureModel, type Model } from './creature-models.ts';
 import { LOOK_ROW, LOOK_TEXELS, POSE_FLOATS, creatureMaterial, shadowMaterial, wakeMaterial, type CreatureUniforms } from './creature-shader.ts';
 import type { Quality } from './viewer.ts';
@@ -19,10 +19,10 @@ const HOLD_SECONDS = 2.5;
  * its size on screen in pixels, and how many of each may be drawn before the
  * bar is raised. Everything smaller gets the cheapest body.
  */
-const LEVELS: Record<Quality, { near: number; mid: number; nearMax: number; midMax: number }> = {
-  low: { near: 110, mid: 30, nearMax: 24, midMax: 220 },
-  medium: { near: 70, mid: 18, nearMax: 90, midMax: 900 },
-  high: { near: 52, mid: 13, nearMax: 220, midMax: 2200 },
+const LEVELS: Record<Quality, { near: number; mid: number; nearMax: number; midMax: number; farMax: number }> = {
+  low: { near: 110, mid: 30, nearMax: 24, midMax: 220, farMax: 12_000 },
+  medium: { near: 70, mid: 18, nearMax: 90, midMax: 900, farMax: 30_000 },
+  high: { near: 52, mid: 13, nearMax: 220, midMax: 2200, farMax: 80_000 },
 };
 
 /** Actions named as flying or swimming, whatever numbers they were given. */
@@ -107,6 +107,8 @@ export class CreatureLayer {
   private applied = -1;
   private clock = 0;
   private strict = 1;
+  /** Distant specks in view at the last frame, before any were left out. */
+  private specks = 0;
   private unit: number;
   private settings: (typeof LEVELS)[Quality];
   private hadHook: THREE.Scene['onBeforeRender'];
@@ -443,14 +445,14 @@ export class CreatureLayer {
           const my0 = same ? slope(y0 - r.y[fb][s], dy) : dy;
           const mx1 = next ? slope(dx, r.x[fn][s] - r.x[f1][s]) : dx;
           const my1 = next ? slope(dy, r.y[fn][s] - r.y[f1][s]) : dy;
-          x = (x0 + dx * h1 + mx0 * h2 + mx1 * h3) / REPLAY_SCALE;
-          y = (y0 + dy * h1 + my0 * h2 + my1 * h3) / REPLAY_SCALE;
-          vx = ((dx * d1 + mx0 * d2 + mx1 * d3) / REPLAY_SCALE) * FRAMES_PER_SECOND;
-          vy = ((dy * d1 + my0 * d2 + my1 * d3) / REPLAY_SCALE) * FRAMES_PER_SECOND;
+          x = (x0 + dx * h1 + mx0 * h2 + mx1 * h3) / r.scale;
+          y = (y0 + dy * h1 + my0 * h2 + my1 * h3) / r.scale;
+          vx = ((dx * d1 + mx0 * d2 + mx1 * d3) / r.scale) * FRAMES_PER_SECOND;
+          vy = ((dy * d1 + my0 * d2 + my1 * d3) / r.scale) * FRAMES_PER_SECOND;
           act = a0 & 0x7f;
         } else if (a0 !== REPLAY_EMPTY && a < 0.6) {
-          x = r.x[f0][s] / REPLAY_SCALE; // about to vanish: it dies before the next frame
-          y = r.y[f0][s] / REPLAY_SCALE;
+          x = r.x[f0][s] / r.scale; // about to vanish: it dies before the next frame
+          y = r.y[f0][s] / r.scale;
           act = a0 & 0x7f;
           dying = a / 0.6;
         }
@@ -629,6 +631,9 @@ export class CreatureLayer {
     let ns = 0;
     let nw = 0;
     let wantNear = 0;
+    // However many animals there are, a device draws only so many distant specks: an even sample of them, always the same ones.
+    const share = this.settings.farMax / Math.max(1, this.specks);
+    let specks = 0;
     for (let s = 0; s < this.slots; s++) {
       if (!this.shown[s]) continue;
       const o = s * POSE_FLOATS;
@@ -649,6 +654,10 @@ export class CreatureLayer {
       if (k === 0) wantNear++;
       while (k < 2 && n[k] >= rooms[k]) k++;
       this.level[s] = k;
+      if (px < 7) {
+        specks++;
+        if (share < 1 && ((s * 0.6180339887) % 1) > share) continue;
+      }
       const to = arrays[k];
       const at = n[k]++ * POSE_FLOATS;
       for (let i = 0; i < POSE_FLOATS; i++) to[at + i] = P[o + i];
@@ -680,6 +689,7 @@ export class CreatureLayer {
       }
     }
     // In a crowd, ask for a bigger size on screen before spending a detailed body on it.
+    this.specks = specks;
     const over = Math.max(wantNear / this.settings.nearMax, n[1] / this.settings.midMax);
     if (over > 1) this.strict = Math.min(8, this.strict * 1.06);
     else if (over < 0.75 && this.strict > 1) this.strict = Math.max(1, this.strict / 1.03);

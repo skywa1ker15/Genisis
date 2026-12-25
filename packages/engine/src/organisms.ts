@@ -124,7 +124,7 @@ export const TICKS_PER_DAY_LIFE = 144;
 /** Persisted per-organism fields: name → [array type, elements per organism]. */
 const FIELDS = {
   id: [Uint32Array, 1],
-  species: [Uint16Array, 1],
+  species: [Uint32Array, 1],
   x: [Float32Array, 1],
   y: [Float32Array, 1],
   tx: [Float32Array, 1],
@@ -157,7 +157,7 @@ const FIELDS = {
   memX: [Uint16Array, 1],
   memY: [Uint16Array, 1],
   /** Species of the father of the litter she carries (cross-breeding). */
-  sireSp: [Uint16Array, 1],
+  sireSp: [Uint32Array, 1],
   genome: [Uint8Array, GENES],
   mate: [Uint8Array, GENES],
 } as const;
@@ -174,7 +174,7 @@ export class Life {
   free: number[] = [];
 
   id!: Uint32Array;
-  species!: Uint16Array;
+  species!: Uint32Array;
   x!: Float32Array;
   y!: Float32Array;
   tx!: Float32Array;
@@ -208,7 +208,7 @@ export class Life {
   wary!: Uint8Array;
   memX!: Uint16Array;
   memY!: Uint16Array;
-  sireSp!: Uint16Array;
+  sireSp!: Uint32Array;
   genome!: Uint8Array;
   mate!: Uint8Array;
 
@@ -262,9 +262,8 @@ export class Life {
     this.cap = cap;
   }
 
-  /** Reserve a slot for a new organism, or -1 if the world is full. */
-  alloc(maxOrganisms: number): number {
-    if (this.alive >= maxOrganisms) return -1;
+  /** Reserve a slot for a new organism. There is no most: food, water and room set the numbers. */
+  alloc(): number {
     let s: number;
     if (this.free.length) s = this.free.pop()!;
     else {
@@ -343,6 +342,11 @@ export class Life {
       const [Ctor, per] = FIELDS[name];
       const bytes = get(`life.${name}`);
       const want = count * per * Ctor.BYTES_PER_ELEMENT;
+      // Kinds had two-byte numbers up to schema 4.
+      if ((name === 'species' || name === 'sireSp') && bytes?.byteLength === want / 2) {
+        self[name].set(new Uint16Array(bytes.slice().buffer));
+        continue;
+      }
       if (!bytes || bytes.byteLength !== want) throw new Error(`Snapshot section "life.${name}" is missing or the wrong size`);
       const copy = bytes.slice();
       self[name].set(new Ctor(copy.buffer, 0, count * per) as never);

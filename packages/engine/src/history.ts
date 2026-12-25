@@ -76,6 +76,8 @@ export interface DayRecord {
   veg: { cover: number; biomass: number; bare?: number; lush?: number };
   res: { moisture: number; soil: number; freshwater: number; carrion?: number };
   climate: { temp: number; season: number; drought: boolean; storms: number; fires: number; burning: number };
+  /** Side of the map its positions refer to, in cells (absent = the era's, in the history index). */
+  size?: number;
   land: { cells: number; biomes: number[]; pressure?: number; eruptions?: number; reshaped?: number };
   events: DayEvent[];
 }
@@ -194,6 +196,7 @@ export function captureDay(world: World, census: Census, events: { type: string;
     day: Math.floor(world.tick / TICKS_PER_DAY),
     tick: world.tick,
     at: Math.round(at),
+    size: world.size,
     span: 1,
     pop: stats.population,
     kinds: species.filter((s) => s.pop > 0).length,

@@ -11,8 +11,8 @@ import { visibleAct } from './life.ts';
 
 export const REPLAY_FRAMES = 48;
 export const REPLAY_INTERVAL = 5;
-/** Positions are stored in 1/64ths of a cell. */
-export const REPLAY_SCALE = 64;
+/** Positions are stored in 1/64ths of a cell, or on maps too wide for that in two bytes, in the finest fraction that fits. */
+const scaleFor = (size: number) => Math.min(64, Math.floor(65535 / size));
 /** Action byte for an empty slot. */
 export const REPLAY_EMPTY = 255;
 /** Set on the action byte when the slot holds a different creature than in the previous frame. */
@@ -20,6 +20,7 @@ export const REPLAY_NEW = 0x80;
 
 interface Frame {
   tick: number;
+  scale: number;
   n: number;
   x: Uint16Array;
   y: Uint16Array;
@@ -28,8 +29,10 @@ interface Frame {
   looks: number[];
 }
 
-/** Bytes per appearance record: slot (u32), species (u16), then size, hue, pattern, build, diet genes, growth, armour, tail, crest, swim, wing and neck. */
-const LOOK_BYTES = 18;
+/** Bytes per appearance record: slot (u32), species (u32), then size, hue, pattern, build, diet genes, growth, armour, tail, crest, swim, wing and neck. */
+const LOOK_BYTES = 20;
+/** Version 4 recordings had two-byte species. */
+const LOOK_BYTES_V4 = 18;
 /** Version 3 recordings had no swim, wing or neck. */
 const LOOK_BYTES_V3 = 15;
 /** Version 2 recordings had no armour, tail or crest. */
@@ -58,6 +61,8 @@ export interface ReplayLook {
 }
 
 export interface Replay {
+  /** Steps per cell that positions are given in. */
+  scale: number;
   interval: number;
   ticks: number[];
   slots: number;
@@ -83,6 +88,7 @@ export class ReplayRecorder {
     const act = new Uint8Array(n);
     const ids = new Uint32Array(n);
     const looks: number[] = [];
+    const scale = scaleFor(world.size);
     for (let s = 0; s < n; s++) {
       const id = L.id[s];
       ids[s] = id;
@@ -90,8 +96,8 @@ export class ReplayRecorder {
         act[s] = REPLAY_EMPTY;
         continue;
       }
-      x[s] = Math.round(L.x[s] * REPLAY_SCALE);
-      y[s] = Math.round(L.y[s] * REPLAY_SCALE);
+      x[s] = Math.round(L.x[s] * scale);
+      y[s] = Math.round(L.y[s] * scale);
       const same = s < this.lastIds.length && this.lastIds[s] === id;
       act[s] = visibleAct(world, s) | (same ? 0 : REPLAY_NEW);
       if (!same) {
@@ -101,7 +107,7 @@ export class ReplayRecorder {
       }
     }
     this.lastIds = ids;
-    this.frames.push({ tick: world.tick, n, x, y, act, looks });
+    this.frames.push({ tick: world.tick, scale, n, x, y, act, looks });
     if (this.frames.length > this.maxFrames) {
       // The oldest frame falls away: fold its appearances into the new first frame so nothing is anonymous.
       const gone = this.frames.shift()!;
@@ -124,7 +130,7 @@ export class ReplayRecorder {
     const frames = this.frames;
     const slots = frames.reduce((m, f) => Math.max(m, f.n), 0);
     const lookCount = frames.reduce((a, f) => a + f.looks.length / LOOK_FIELDS, 0);
-    const header = new TextEncoder().encode(JSON.stringify({ v: 4, interval: this.interval, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
+    const header = new TextEncoder().encode(JSON.stringify({ v: 5, interval: this.interval, scale: frames[0]?.scale ?? 64, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
     const plane = frames.length * slots;
     const out = new Uint8Array(8 + header.length + plane * 5 + lookCount * (LOOK_BYTES + 1));
     out.set([0x47, 0x4e, 0x52, 0x31], 0); // "GNR1"
@@ -148,8 +154,8 @@ export class ReplayRecorder {
       for (let i = 0; i < f.looks.length; i += LOOK_FIELDS) {
         out[p] = k;
         view.setUint32(p + 1, f.looks[i], true);
-        view.setUint16(p + 5, f.looks[i + 1], true);
-        for (let j = 0; j < LOOK_FIELDS - 2; j++) out[p + 7 + j] = f.looks[i + 2 + j];
+        view.setUint32(p + 5, f.looks[i + 1], true);
+        for (let j = 0; j < LOOK_FIELDS - 2; j++) out[p + 9 + j] = f.looks[i + 2 + j];
         p += LOOK_BYTES + 1;
       }
     });
@@ -160,34 +166,38 @@ export class ReplayRecorder {
 export function decodeReplay(bytes: Uint8Array): Replay {
   if (bytes[0] !== 0x47 || bytes[1] !== 0x4e || bytes[2] !== 0x52 || bytes[3] !== 0x31) throw new Error('Not a GENESIS replay');
   const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
-  const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { v?: number; interval: number; ticks: number[]; slots: number; looks?: number };
-  const lookBytes = (h.v ?? 2) >= 4 ? LOOK_BYTES : h.v === 3 ? LOOK_BYTES_V3 : LOOK_BYTES_V2;
+  const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { v?: number; interval: number; scale?: number; ticks: number[]; slots: number; looks?: number };
+  const lookBytes = (h.v ?? 2) >= 5 ? LOOK_BYTES : h.v === 4 ? LOOK_BYTES_V4 : h.v === 3 ? LOOK_BYTES_V3 : LOOK_BYTES_V2;
   const base = 8 + len;
   const frames = h.ticks.length;
   const plane = frames * h.slots;
   const lookCount = h.looks ?? 0;
   if (bytes.byteLength !== base + plane * 5 + lookCount * (lookBytes + 1)) throw new Error('Replay is truncated');
-  const out: Replay = { interval: h.interval, ticks: h.ticks, slots: h.slots, x: [], y: [], act: [], looks: [] };
+  const out: Replay = { interval: h.interval, scale: h.scale ?? 64, ticks: h.ticks, slots: h.slots, x: [], y: [], act: [], looks: [] };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   for (let i = 0, p = base + plane * 5; i < lookCount; i++, p += lookBytes + 1) {
     const old = lookBytes === LOOK_BYTES_V2;
+    const limbs = lookBytes >= LOOK_BYTES_V4;
+    const wide = lookBytes === LOOK_BYTES;
+    // Where the traits begin.
+    const q = p + (wide ? 9 : 7);
     out.looks.push({
       frame: bytes[p],
       slot: view.getUint32(p + 1, true),
-      species: view.getUint16(p + 5, true),
-      size: bytes[p + 7],
-      hue: bytes[p + 8],
-      pattern: bytes[p + 9],
-      build: bytes[p + 10],
-      diet: bytes[p + 11],
-      grown: bytes[p + 12],
+      species: wide ? view.getUint32(p + 5, true) : view.getUint16(p + 5, true),
+      size: bytes[q],
+      hue: bytes[q + 1],
+      pattern: bytes[q + 2],
+      build: bytes[q + 3],
+      diet: bytes[q + 4],
+      grown: bytes[q + 5],
       // Older recordings carry no body plan: draw a plain, modest-tailed body.
-      armor: old ? 0 : bytes[p + 13],
-      tail: old ? 80 : bytes[p + 14],
-      crest: old ? 0 : bytes[p + 15],
-      swim: lookBytes < LOOK_BYTES ? 0 : bytes[p + 16],
-      wing: lookBytes < LOOK_BYTES ? 0 : bytes[p + 17],
-      neck: lookBytes < LOOK_BYTES ? 0 : bytes[p + 18],
+      armor: old ? 0 : bytes[q + 6],
+      tail: old ? 80 : bytes[q + 7],
+      crest: old ? 0 : bytes[q + 8],
+      swim: limbs ? bytes[q + 9] : 0,
+      wing: limbs ? bytes[q + 10] : 0,
+      neck: limbs ? bytes[q + 11] : 0,
     });
   }
   for (let k = 0; k < frames; k++) {

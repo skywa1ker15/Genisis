@@ -85,7 +85,7 @@ function note(cur: Day, inset: boolean): void {
   const parts: string[] = [];
   if (changed && sameIsland(before, cur)) parts.push(`Era ${eraOf(cur)} began: the same island, animals and calendar, on a larger map.`);
   else if (changed) parts.push(`Era ${eraOf(cur)} began: a new island, so nothing here follows from the day before.`);
-  if (inset) parts.push(`Drawn on era ${eraOf(cur)}’s smaller map; the plain sea around it was not part of the world yet.`);
+  if (inset) parts.push('Drawn on the smaller map of its day; the plain sea around it was not part of the world yet.');
   if (mode !== 'day' && !before) parts.push('This is the first picture, so there is no earlier one to set beside it.');
   $('tl-note').textContent = parts.join(' ');
   $('tl-note').hidden = !parts.length;

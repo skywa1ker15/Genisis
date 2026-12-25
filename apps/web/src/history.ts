@@ -225,7 +225,8 @@ function yearTotals(): YearEntry[] {
 }
 /** What to say at the first record of an era that carried this island on. */
 const handoverText = (r: Rec) => `Era ${r.era} begins: the same animals on a larger map`;
-const mapSize = (era: number) => index.sizes?.[String(era)];
+/** Side of the map a day's positions refer to: its own, or for older records the one its era began on. */
+const mapSize = (r: Rec) => r.size ?? index.sizes?.[String(r.era)];
 
 // ----------------------------------------------------------------- trends ---
 function viewOverview(main: HTMLElement): void {
@@ -570,7 +571,7 @@ function viewDay(main: HTMLElement): void {
   const moved = (s: DaySpecies) => {
     const b = p?.species.find((x) => x.id === s.id);
     // An earlier, smaller map sits inside the present one: compare places, not raw coordinates.
-    const off = p ? mapShift(mapSize(p.era), mapSize(r.era)) : 0;
+    const off = p ? mapShift(mapSize(p), mapSize(r)) : 0;
     return b && b.pop > 0 && s.pop > 0 ? Math.hypot(s.x - b.x - off, s.y - b.y - off) : NaN;
   };
   const blocks = Math.max(1, r.land.cells / 256);
@@ -668,7 +669,7 @@ const handoverNote = (a: Rec, b: Rec) => {
   return `The same animals, plants and land carried on, on a map ${mapNote(a, b)}. ` + (added > 0 ? `It came with ${int(added)} cells of young, mostly bare coast, so plant cover and other shares of the land shifted at once.` : 'Only the count of open sea is not comparable.');
 };
 const mapNote = (a: Rec, b: Rec) => {
-  const [from, to] = [mapSize(a.era), mapSize(b.era)];
+  const [from, to] = [mapSize(a), mapSize(b)];
   return from && to ? `${int(to)} cells across instead of ${int(from)}` : 'of a different size';
 };
 const kv = (k: string, v: string) => el('div', 'kv-row', el('span', '', k), el('b', '', v));
@@ -713,8 +714,8 @@ function yearStrip(current: Rec): HTMLElement {
 
 /** Where each kind's population is centred, on that day's picture of the island when there is one. */
 function whereMap(r: Rec, p: Rec | null): HTMLElement {
-  const size = mapSize(r.era);
-  const off = p ? mapShift(mapSize(p.era), size) : 0;
+  const size = mapSize(r);
+  const off = p ? mapShift(mapSize(p), size) : 0;
   if (!size) return el('p', 'note', 'The map size of this island was not recorded.');
   const date = new Date(r.at).toISOString().slice(0, 10);
   const pic = pictures.filter((d) => d.image && d.date <= date && (d.era ?? 1) === r.era).pop();
@@ -724,6 +725,15 @@ function whereMap(r: Rec, p: Rec | null): HTMLElement {
     img.src = DATA + pic.image;
     img.alt = '';
     img.loading = 'lazy';
+    // The day's picture may show a wider sea than this record's map, or a narrower one: line the two up by their middles.
+    img.addEventListener('load', () => {
+      const wide = img.naturalWidth / size;
+      if (wide === 1) return;
+      img.style.position = 'absolute';
+      img.style.left = img.style.top = `${((1 - wide) / 2) * 100}%`;
+      img.style.width = img.style.height = `${wide * 100}%`;
+      img.style.maxWidth = 'none';
+    });
     box.append(img);
   }
   for (const s of r.species) {

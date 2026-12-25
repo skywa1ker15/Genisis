@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { TICKS_PER_REAL_HOUR, decodeReplay, decodeSnapshot } from '@genesis/engine';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CURRENT_ERA, FileStore, capEvents, importFromSql, PACE, runDaily as runAt, thinDays, writeSite, type DayRow, type EventRow } from '../src/github.ts';
+import { CURRENT_ERA, FileStore, capEvents, fitStats, importFromSql, PACE, runDaily as runAt, thinDays, writeSite, type DayRow, type EventRow } from '../src/github.ts';
 import { LocalSqlite } from '../src/sql.ts';
 import { runOnce } from '../src/run.ts';
 import { encodePng } from '../src/render.ts';
@@ -23,6 +23,17 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'genesis-gh-'));
 const json = (dir: string, f: string) => JSON.parse(readFileSync(join(dir, f), 'utf8'));
 
 describe('GitHub runner', () => {
+  it('keeps the statistics file small: no kinds long gone, and no more runs than one file can hold', () => {
+    const row = (version: number) => ({ version, simTick: version, realTime: version, data: { species: [{ id: 1, population: 5 }, { id: 2, population: 0 }, { id: 3, population: 0 }], census: { deaths: { 3: { predation: 1 } } } } });
+    const rows = Array.from({ length: 50 }, (_, k) => row(k + 1));
+    const kept = fitStats(rows);
+    expect(kept.length).toBe(50);
+    expect((kept[0].data as { species: { id: number }[] }).species.map((s) => s.id)).toEqual([1, 3]);
+    const few = fitStats(rows, 1000);
+    expect(few.length).toBeLessThan(10);
+    expect(few.at(-1)!.version).toBe(50);
+  });
+
   it('takes up a new pace from the last tick lived, without a jump or a change to earlier dates', () => {
     const state = mkdtempSync(join(tmpdir(), 'genesis-pace-'));
     runDaily({ state, now: T0, seed: 7, size: SIZE });

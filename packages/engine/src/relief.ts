@@ -10,9 +10,19 @@
 import { clamp, fbm, hash2, smoothstep } from './core.ts';
 import type { Geology, Landform } from './geology.ts';
 
-/** The relief grid has this many intervals per side, whatever the map size. */
+/** Intervals per side of the relief grid on the map an island first grows on. When the map widens the spacing stays and the grid gains nodes. */
 const SPAN = 128;
-export const RELIEF_NODES = SPAN + 1;
+export interface ReliefGrid {
+  /** Cells between nodes, intervals per side and nodes per side. */
+  step: number;
+  span: number;
+  nodes: number;
+}
+export function reliefGrid(size: number, geo: Geology): ReliefGrid {
+  const step = geo.step ?? size / SPAN;
+  const span = Math.round(size / step);
+  return { step, span, nodes: span + 1 };
+}
 /** Whole units per unit of height. */
 const UNIT = 10_000;
 /** How far a landform's noisy outline can reach past its nominal radius. */
@@ -21,8 +31,7 @@ const SPILL = 1.4;
 const WARP = 0.13;
 
 /** Visit each grid node a landform can touch with the units it lifts there at `grown`. */
-export function eachNode(seed: number, size: number, f: Landform, grown: number, visit: (node: number, units: number) => void): void {
-  const step = size / SPAN;
+export function eachNode(seed: number, { step, span: SPAN, nodes: RELIEF_NODES }: ReliefGrid, f: Landform, grown: number, visit: (node: number, units: number) => void): void {
   const reach = f.r * SPILL;
   const x0 = Math.max(0, Math.ceil((f.x - reach) / step));
   const x1 = Math.min(SPAN, Math.floor((f.x + reach) / step));
@@ -56,15 +65,15 @@ export function eachNode(seed: number, size: number, f: Landform, grown: number,
 
 /** Total lift at every node: the settled relief plus every landform still on the list. */
 export function reliefNodes(seed: number, size: number, geo: Geology, fullyGrown = false): Int32Array {
-  const out = new Int32Array(RELIEF_NODES * RELIEF_NODES);
+  const grid = reliefGrid(size, geo);
+  const out = new Int32Array(grid.nodes * grid.nodes);
   if (geo.relief.length) out.set(geo.relief);
-  for (const f of geo.forms) eachNode(seed, size, f, fullyGrown ? 1 : f.grown, (n, u) => (out[n] += u));
+  for (const f of geo.forms) eachNode(seed, grid, f, fullyGrown ? 1 : f.grown, (n, u) => (out[n] += u));
   return out;
 }
 
 /** Wear the relief down around a point. Only risen land can be worn away: the founding island stays. */
-export function wearNodes(relief: number[], total: Int32Array, size: number, x: number, y: number, r: number, depth: number): void {
-  const step = size / SPAN;
+export function wearNodes(relief: number[], total: Int32Array, { step, span: SPAN, nodes: RELIEF_NODES }: ReliefGrid, x: number, y: number, r: number, depth: number): void {
   for (let gy = Math.max(0, Math.ceil((y - r) / step)); gy <= Math.min(SPAN, Math.floor((y + r) / step)); gy++) {
     for (let gx = Math.max(0, Math.ceil((x - r) / step)); gx <= Math.min(SPAN, Math.floor((x + r) / step)); gx++) {
       const dx = (gx * step - x) / r;
@@ -121,8 +130,8 @@ export function inlandGrid(height: Float32Array, size: number, sea: number): Flo
 
 /** Reads the height of any cell of the grown map. */
 export class ReliefMap {
+  readonly grid: ReliefGrid;
   private readonly active: Uint8Array;
-  private readonly step: number;
 
   constructor(
     readonly seed: number,
@@ -132,14 +141,15 @@ export class ReliefMap {
     readonly founding: Founding,
     readonly nodes: Int32Array,
   ) {
-    this.step = size / SPAN;
-    this.active = new Uint8Array(SPAN * SPAN);
+    this.grid = reliefGrid(size, geo);
+    this.active = new Uint8Array(this.grid.span * this.grid.span);
     this.refresh();
   }
 
   /** Mark the grid squares where a lift could show, so the open sea costs nothing. */
   refresh(): void {
-    const reach = 2 + Math.ceil((WARP * this.geo.base.size) / 2 / this.step);
+    const { step, span: SPAN, nodes: RELIEF_NODES } = this.grid;
+    const reach = 2 + Math.ceil((WARP * this.geo.base.size) / 2 / step);
     this.active.fill(0);
     for (let gy = 0; gy <= SPAN; gy++) {
       for (let gx = 0; gx <= SPAN; gx++) {
@@ -149,6 +159,11 @@ export class ReliefMap {
         for (let y = Math.max(0, gy - reach); y <= y1; y++) this.active.fill(1, y * SPAN + Math.max(0, gx - reach), y * SPAN + x1 + 1);
       }
     }
+  }
+
+  /** Cells from the deep water that rings the map. Sea lately added around it is deep too, until it has silted up. */
+  private offshore(x: number, y: number): number {
+    return Math.min(x, y, this.size - 1 - x, this.size - 1 - y) - (this.geo.deep ?? 0);
   }
 
   /** Founding terrain, with a natural sea floor under and around it. */
@@ -162,14 +177,15 @@ export class ReliefMap {
     // Banks and basins: where the floor is shallow, rising ground breaks the surface first.
     const floor = this.sea - 0.25 + 0.18 * smoothstep(0.3, 0.72, fbm(this.seed + 401, (bx / s) * 5, (by / s) * 5, 5));
     // Falling away toward the open ocean, along no straight line.
-    const edge = Math.min(x, y, this.size - 1 - x, this.size - 1 - y) / s + (fbm(this.seed + 449, (bx / s) * 4, (by / s) * 4, 2) - 0.5) * 0.22;
+    const edge = this.offshore(x, y) / s + (fbm(this.seed + 449, (bx / s) * 4, (by / s) * 4, 2) - 0.5) * 0.22;
     const f = floor * (0.3 + 0.7 * smoothstep(-0.02, 0.17, edge));
     return h > f ? h : f;
   }
 
   /** Lift at a cell, in height units. */
   private lift(x: number, y: number, nx: number, ny: number): number {
-    const { step, seed, nodes } = this;
+    const { seed, nodes } = this;
+    const { step, span: SPAN, nodes: RELIEF_NODES } = this.grid;
     const { base } = this.geo;
     const s = base.size;
     const gx = x / step;
@@ -200,7 +216,7 @@ export class ReliefMap {
     }
     if (sum <= 0) return 0;
     // Nothing rises at the border of the map, and little deep inside the founding island.
-    const edge = Math.min(x, y, this.size - 1 - x, this.size - 1 - y) / s;
+    const edge = this.offshore(x, y) / s;
     let keep = smoothstep(0.02, 0.1, edge + (fbm(seed + 443, nx * 4, ny * 4, 2) - 0.5) * 0.2) * smoothstep(0.015, 0.05, edge);
     if (keep <= 0) return 0;
     const ix = Math.floor(nx * INLAND);
