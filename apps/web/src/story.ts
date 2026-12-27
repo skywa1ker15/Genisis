@@ -12,7 +12,7 @@ import './story.css';
 import { restoreScroll, watchWorld } from './live.ts';
 import { GENE_NAMES, Gene, formatWorldDate } from '@genesis/engine';
 import { HUES, OTHER, el, timeChart, type ChartSpec, type Kid, type Pin, type Series } from './charts.ts';
-import { DATA, EVENT_ICONS as ICONS, eraNames, islandLabel, planGenes } from './records.ts';
+import { DATA, EVENT_ICONS as ICONS, LANDMARK_EVENTS, eraNames, islandLabel, planGenes, showCurrentPage } from './records.ts';
 
 // ------------------------------------------------------------------ data ---
 interface SpeciesRow {
@@ -225,7 +225,7 @@ function build(): void {
   const gone = all.filter((k) => k.extinct);
   const eras = [...new Set(rows.map((r) => r.era))];
   const pins: Pin[] = events
-    .filter((e) => e.realTime >= first.realTime && e.realTime <= last.realTime && ['extinction', 'speciation', 'evolution', 'hybrid', 'eruption', 'new_era', 'adaptation', 'islet', 'land_bridge'].includes(e.type))
+    .filter((e) => e.realTime >= first.realTime && e.realTime <= last.realTime && ['extinction', 'speciation', 'evolution', 'hybrid', 'eruption', 'new_era', ...LANDMARK_EVENTS].includes(e.type))
     .map((e) => ({ x: e.realTime, icon: ICONS[e.type] ?? '•', title: e.title }));
 
   // ---- Opening ----
@@ -376,7 +376,7 @@ function build(): void {
 
   // ---- 6. Turning points ----
   const turning = inEra
-    .filter((e) => e.significance >= 4 || ['eruption', 'extinction', 'speciation', 'evolution', 'hybrid', 'adaptation', 'islet', 'land_bridge'].includes(e.type))
+    .filter((e) => e.significance >= 4 || ['eruption', 'extinction', 'speciation', 'evolution', 'hybrid', ...LANDMARK_EVENTS].includes(e.type))
     .sort((a, b) => a.realTime - b.realTime)
     .slice(-14);
   if (turning.length) {
@@ -697,4 +697,5 @@ async function start(): Promise<void> {
   });
 }
 
+showCurrentPage();
 void start();

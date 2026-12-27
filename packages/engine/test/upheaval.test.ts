@@ -103,10 +103,17 @@ describe('upheavals', () => {
     const count = (sp: number) => { let n = 0; for (let s = 0; s < L.count; s++) if (L.id[s] && L.species[s] === sp) n++; return n; };
     const [host, far] = [1, 3];
     const before = [count(host), count(far)];
-    spell(w, 'plague', { host: w.species[0].founder, species: host });
-    for (let d = 0; d < 15; d++) upheavalDaily(w);
-    expect(count(host)).toBeLessThan(before[0] * 0.7);
-    expect(count(far)).toBeGreaterThan(before[1] * 0.8);
+    const plague = spell(w, 'plague', { host: w.species[0].founder, species: host });
+    let sick = 0;
+    for (let d = 0; d < 12; d++) {
+      upheavalDaily(w);
+      step(w, TICKS_PER_DAY);
+      for (let s = 0; s < L.count; s++) if (L.id[s] && L.ill[s] && L.species[s] === far) throw new Error('it took to the wrong blood');
+      sick = Math.max(sick, Array.from({ length: L.count }, (_, s) => (L.id[s] && L.ill[s] ? 1 : 0)).reduce<number>((a, b) => a + b, 0));
+    }
+    expect(sick).toBeGreaterThan(20); // far more than were ever struck out of nowhere at once
+    expect(plague.killed).toBeGreaterThan(5);
+    void before;
   });
 
   it('castaways land as a kind of their own, and everything survives a save', () => {

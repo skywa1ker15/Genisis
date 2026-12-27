@@ -10,4 +10,7 @@ export * from './replay.ts';
 export * from './volcano.ts';
 export * from './geology.ts';
 export * from './upheaval.ts';
+export * from './mind.ts';
+export * from './annals.ts';
+export * from './observatory.ts';
 export * from './history.ts';

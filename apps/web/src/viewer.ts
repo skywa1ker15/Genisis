@@ -8,6 +8,7 @@ import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { TICKS_PER_DAY, worldDate, type Replay, type Spell, type World } from '@genesis/engine';
 import { CreatureLayer, type Playback } from './creatures.ts';
 import { FloraLayer } from './flora.ts';
+import { LayerOverlay, MindMarks, type LayerChoice, type LayerLegend, type Place, type Tie } from './layers.ts';
 import { GroundMaps, groundMaterial, scarKey, sceneHeights, standing, terrainGeometry } from './ground.ts';
 import { makePost, type Post } from './post.ts';
 import { makeAir, makeSea, makeSky, type Sea } from './scenery.ts';
@@ -80,7 +81,20 @@ export class Viewer {
   private animating = false;
   private raf = 0;
   private hscale = 1;
-  private focusAnim?: { from: THREE.Vector3; to: THREE.Vector3; t: number };
+  /** A camera move: where it looks, and how far off it stands, at either end. */
+  private flight?: { from: THREE.Vector3; to: THREE.Vector3; offset: THREE.Vector3; toOffset: THREE.Vector3; t: number; pace: number };
+  /** Everything that grows, in one place so a map layer can clear it out of the way. */
+  private plants = new THREE.Group();
+  private overlay = new LayerOverlay((c) => toneCurve(c, this.renderer.toneMappingExposure));
+  private layer: LayerChoice | null = null;
+  private marks = new MindMarks();
+  /** Looking straight down on the whole island, and the view to go back to. */
+  private above: { target: THREE.Vector3; offset: THREE.Vector3; far: number } | null = null;
+  private speed = 1;
+  /** Watching one animal with nothing drawn over the world. */
+  private quiet = false;
+  /** Pixels at the bottom and right covered by a panel: the view is centred in what is left. */
+  private inset = { bottom: 0, right: 0 };
   private clock = new THREE.Clock();
   private creatures?: CreatureLayer;
   private replay: Replay | null = null;
@@ -123,7 +137,7 @@ export class Viewer {
     );
     this.marker.renderOrder = 10;
     this.marker.visible = false;
-    this.scene.add(this.marker);
+    this.scene.add(this.marker, this.plants, this.overlay.arrows, this.marks.group);
 
     this.installPicking();
     window.addEventListener('resize', this.resize);
@@ -161,9 +175,25 @@ export class Viewer {
     this.renderer.setSize(w, h, false);
     this.post?.setSize(w, h, ratio);
     this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.aim(w, h);
     this.dirty = true;
   };
+
+  /** Shift the picture so that its middle is the middle of what the panels leave free. */
+  private aim(w: number, h: number): void {
+    const { bottom, right } = this.inset;
+    if (bottom || right) this.camera.setViewOffset(w, h, right / 2, bottom / 2, w, h);
+    else this.camera.clearViewOffset();
+    this.camera.updateProjectionMatrix();
+  }
+
+  setInset(bottom: number, right: number): void {
+    if (bottom === this.inset.bottom && right === this.inset.right) return;
+    this.inset = { bottom, right };
+    this.aim(this.canvas.clientWidth || window.innerWidth, this.canvas.clientHeight || window.innerHeight);
+    if (this.above) this.overview(true); // fit the island into the room that is left
+    this.dirty = true;
+  }
 
   setQuality(q: Quality): void {
     if (q === this.quality) return;
@@ -212,6 +242,7 @@ export class Viewer {
     this.replay = null;
     this.selected = -1;
     this.following = false;
+    this.marks.set([], [], size, () => 0);
     this.buildCreatures();
     if (first) {
       const { x, z, reach } = this.landBounds(world);
@@ -222,7 +253,8 @@ export class Viewer {
       const tilt = 0.44 + 0.38 * narrow;
       this.camera.position.set(x, Math.sin(tilt) * far, z + Math.cos(tilt) * far);
       this.controls.minDistance = this.hscale * 0.14;
-      this.controls.maxDistance = Math.max(size * 1.9, far * 1.4);
+      // Far enough out to take in the whole width of the island on a tall screen.
+      this.controls.maxDistance = Math.max(size * 1.9, far * 1.4, (reach * 1.3) / (Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * Math.min(1, this.camera.aspect)));
       this.controls.update();
       // Arrive from high above and settle over the island.
       if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -236,7 +268,7 @@ export class Viewer {
   }
 
   /** Middle and reach of the land in scene units, so the opening view fits an island of any size. */
-  private landBounds(world: World): { x: number; z: number; reach: number } {
+  private landBounds(world: World): { x: number; z: number; reach: number; wide?: number; deep?: number } {
     const { size } = world;
     const { land } = world.stat;
     if (!land.length) return { x: 0, z: 0, reach: size * 0.42 };
@@ -257,7 +289,7 @@ export class Viewer {
     };
     const [x0, x1] = span(col);
     const [y0, y1] = span(row);
-    return { x: (x0 + x1 - size) / 2, z: (y0 + y1 - size) / 2, reach: Math.max(x1 - x0, y1 - y0) / 2 };
+    return { x: (x0 + x1 - size) / 2, z: (y0 + y1 - size) / 2, reach: Math.max(x1 - x0, y1 - y0) / 2, wide: (x1 - x0) / 2, deep: (y1 - y0) / 2 };
   }
 
   /** Attach the recording of the latest run; creatures then replay what they actually did. */
@@ -272,6 +304,7 @@ export class Viewer {
     const world = this.world;
     if (!world || (world.life.count === 0 && !this.replay)) return;
     this.creatures = new CreatureLayer(this.scene, world, this.replay, (cell) => this.groundY(world, cell), this.quality);
+    this.creatures.speed = this.speed;
     this.lastShadow = -1;
     this.dirty = true;
   }
@@ -284,18 +317,109 @@ export class Viewer {
     if (this.creatures) this.creatures.paused = paused;
   }
 
+  /** How fast the recording runs: 1 is its ordinary pace. */
+  setSpeed(times: number): void {
+    this.speed = times;
+    if (this.creatures) this.creatures.speed = times;
+  }
+
+  /** What an animal is doing on screen at this moment of the recording (an Act), or -1 if it is not in view of it. */
+  actOf(slot: number): number {
+    return this.creatures?.actOf(slot) ?? -1;
+  }
+
+  /** Is the animal in this slot on screen the one alive in the checkpoint? */
+  isLive(slot: number): boolean {
+    return this.creatures?.isLiveOccupant(slot) ?? false;
+  }
+
+  /** Paint a map layer over the ground, or clear it. Plants and clouds stand aside while it is on. */
+  setLayer(choice: LayerChoice | null): LayerLegend | null {
+    this.layer = choice;
+    if (!this.world) return null;
+    const legend = this.overlay.show(this.world, choice, (cell) => this.heights[cell]);
+    this.lastShadow = -1;
+    this.dirty = true;
+    return legend;
+  }
+
+  /** The places an animal has in mind and its ties to others, shown while it is selected. */
+  showMind(places: Place[], ties: Tie[]): void {
+    if (this.world) this.marks.set(places, ties, this.world.size, (cell) => this.heights[cell]);
+    this.dirty = true;
+  }
+
+  /** Observation: only the world, with no rings, pins or threads on it. */
+  setQuiet(on: boolean): void {
+    this.quiet = on;
+    if (on && this.selected >= 0) this.selectOrganism(this.selected, true);
+    this.dirty = true;
+  }
+
+  /** Fly to a view straight down on the whole island, or back from it. Returns whether it is now looking down. */
+  overview(on = !this.above): boolean {
+    if (!this.world) return false;
+    const c = this.controls;
+    const offset = this.camera.position.clone().sub(c.target);
+    this.intro = undefined;
+    this.following = false;
+    if (!on) {
+      const back = this.above;
+      this.above = null;
+      if (back) this.fly(back.target, back.offset, 0.9);
+      return false;
+    }
+    const { x, z, reach, wide = reach, deep = reach } = this.landBounds(this.world);
+    const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    const free = { w: Math.max(80, w - this.inset.right), h: Math.max(80, h - this.inset.bottom) };
+    const far = Math.min(c.maxDistance, Math.max((deep / tan) * (h / free.h), (wide / tan) * (h / free.w)) * 1.08 + this.hscale * 0.5);
+    this.above ??= { target: c.target.clone(), offset, far };
+    this.above.far = far;
+    this.controls.minDistance = this.hscale * 0.14;
+    this.marker.visible = false;
+    // A hair off the vertical, so that north stays up.
+    this.fly(new THREE.Vector3(x, 0, z), new THREE.Vector3(0, far, far * 0.002), 0.9);
+    return true;
+  }
+
+  private fly(to: THREE.Vector3, toOffset: THREE.Vector3, pace: number): void {
+    this.flight = { from: this.controls.target.clone(), to, offset: this.camera.position.clone().sub(this.controls.target), toOffset, t: 0, pace };
+    this.dirty = true;
+  }
+
   /** Highlight a creature; optionally keep the camera on it. */
   selectOrganism(slot: number, follow: boolean): void {
+    if (slot !== this.selected) this.marks.set([], [], this.world?.size ?? 1, () => 0);
     this.selected = slot;
     this.following = follow;
     if (slot >= 0 && follow && this.world) {
+      this.intro = undefined;
       const offset = this.camera.position.clone().sub(this.controls.target);
-      const want = this.hscale * 0.17; // close enough to see what it is doing
+      // Close enough to see what it is doing, and from the side rather than from straight above.
+      const want = Math.max(9, (this.creatures?.sizeOf(slot) ?? 2) * (this.quiet ? 8.5 : 12)) * (1 + 0.55 * Math.max(0, 1 - this.camera.aspect));
+      this.controls.minDistance = want * 0.45;
       if (offset.length() > want) offset.setLength(want);
-      this.camera.position.copy(this.controls.target).add(offset);
+      if (offset.y > want * 0.62) {
+        const flat = Math.hypot(offset.x, offset.z) || 1;
+        offset.set((offset.x / flat) * want * 0.85, want * 0.5, (flat > 1e-3 && offset.z ? offset.z / flat : 1) * want * 0.85);
+      }
+      const c = this.creatures;
+      const to = c?.shown[slot] ? new THREE.Vector3(c.px[slot], c.py[slot], c.pz[slot]) : this.controls.target.clone();
+      this.above = null;
+      this.fly(to, offset, 1.3);
     }
     if (slot < 0) this.marker.visible = false;
     this.dirty = true;
+  }
+
+  /** Go and look at a place an animal remembers, without letting go of the animal. */
+  visit(x: number, y: number): void {
+    const { selected } = this;
+    this.following = false;
+    this.focus(x, y, true, 26);
+    this.selected = selected;
   }
 
   /** A living member of a species (for "show me one"), or -1. */
@@ -318,7 +442,7 @@ export class Viewer {
     }
     this.maps?.dispose();
     this.maps = new GroundMaps(world, this.heights, this.hscale, this.quality);
-    this.terrain = new THREE.Mesh(terrainGeometry(this.heights, size, q.triangles), groundMaterial(this.air, this.maps, this.quality, surfaceTextures(q.texture)));
+    this.terrain = new THREE.Mesh(terrainGeometry(this.heights, size, q.triangles), this.overlay.patch(groundMaterial(this.air, this.maps, this.quality, surfaceTextures(q.texture))));
     // Animals and plants stand on the mesh as drawn, which is coarser than the map it came from.
     this.heights = this.terrain.geometry.userData.heights;
     this.terrain.castShadow = true;
@@ -363,7 +487,7 @@ export class Viewer {
   private buildFlora(world: World): void {
     if (this.floraQuality !== this.quality) {
       this.flora?.dispose();
-      this.flora = new FloraLayer(this.scene, this.quality);
+      this.flora = new FloraLayer(this.plants as unknown as THREE.Scene, this.quality);
       this.floraQuality = this.quality;
     }
     // Trees are down where the ground has just split or been struck.
@@ -501,7 +625,7 @@ export class Viewer {
     fog.density = density;
     if (world.spells.length) this.underSpells(world, tick, day);
     this.weather.aim(a.uSunDir.value, day);
-    if (this.post) this.post.night = 1 - day;
+    if (this.post) this.post.night = this.layer ? 0 : 1 - day; // a legend's colours should not turn blue at dusk
     // The shadow map is only redrawn once the sun has moved enough to notice.
     const step = Math.floor(tick / 2);
     if (step !== this.lastShadow) {
@@ -528,8 +652,9 @@ export class Viewer {
       const want = size * 0.28;
       if (reach > 0) offset.setLength(Math.min(this.controls.maxDistance, Math.max(size * 0.16, reach * (2.5 + 1.6 * Math.max(0, 1 - this.camera.aspect)))));
       else if (offset.length() > want) offset.setLength(want);
-      this.focusAnim = { from: this.controls.target.clone(), to, t: 0 };
-      (this.focusAnim as { offset?: THREE.Vector3 }).offset = offset;
+      if (offset.y > offset.length() * 0.97) offset.set(0, offset.length() * 0.7, offset.length() * 0.7); // coming down from the overhead view
+      this.above = null;
+      this.fly(to, offset, 1.6);
     }
     this.dirty = true;
   }
@@ -543,6 +668,7 @@ export class Viewer {
     this.selected = -1;
     this.following = false;
     this.marker.visible = false;
+    this.marks.set([], [], this.world?.size ?? 1, () => 0);
     this.dirty = true;
   }
 
@@ -550,15 +676,15 @@ export class Viewer {
     let down: { x: number; y: number; t: number } | null = null;
     this.canvas.addEventListener('pointerdown', (e) => {
       down = { x: e.clientX, y: e.clientY, t: performance.now() };
-      this.intro = undefined; // the visitor has taken the camera
+      this.intro = this.flight = undefined; // the visitor has taken the camera
     });
-    this.canvas.addEventListener('wheel', () => (this.intro = undefined), { passive: true });
+    this.canvas.addEventListener('wheel', () => (this.intro = this.flight = undefined), { passive: true });
     this.canvas.addEventListener('pointerup', (e) => {
       if (!down || !this.world || !this.terrain) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
       const held = performance.now() - down.t;
       down = null;
-      if (moved > 7 || held > 450) return;
+      if (moved > 7 || held > 450 || this.quiet) return;
       const rect = this.canvas.getBoundingClientRect();
       const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
       const ray = new THREE.Raycaster();
@@ -606,15 +732,22 @@ export class Viewer {
   private loop = (): void => {
     this.raf = requestAnimationFrame(this.loop);
     const dt = Math.min(0.1, this.clock.getDelta());
-    if (this.focusAnim) {
-      const f = this.focusAnim as { from: THREE.Vector3; to: THREE.Vector3; t: number; offset: THREE.Vector3 };
-      f.t = Math.min(1, f.t + dt * 1.6);
+    if (this.flight) {
+      const f = this.flight;
+      f.t = Math.min(1, f.t + dt * f.pace);
+      const c = this.creatures;
+      // Fly to where the animal is by the time the camera gets there.
+      if (this.following && c && this.selected >= 0 && c.shown[this.selected]) f.to.set(c.px[this.selected], c.py[this.selected], c.pz[this.selected]);
       const e = f.t * f.t * (3 - 2 * f.t);
       this.controls.target.lerpVectors(f.from, f.to, e);
-      this.camera.position.copy(this.controls.target).add(f.offset);
-      if (f.t >= 1) this.focusAnim = undefined;
+      this.camera.position.copy(this.controls.target).add(SPOT.lerpVectors(f.offset, f.toOffset, e));
+      if (f.t >= 1) this.flight = undefined;
       this.dirty = true;
-    }
+    } else if (this.above && this.camera.position.distanceTo(this.controls.target) < this.above.far * 0.6) this.above = null; // zoomed in: an ordinary view again
+    const clear = !this.layer;
+    this.plants.visible = clear;
+    this.weather.group.visible = clear && !this.above;
+    this.vfx.group.visible = clear;
     if (this.creatures && this.world && !document.hidden) {
       this.creatures.update(dt);
       const pb = this.creatures.playback;
@@ -631,11 +764,11 @@ export class Viewer {
       if (this.selected >= 0) {
         const c = this.creatures;
         if (c.shown[this.selected]) {
-          this.marker.visible = true;
+          this.marker.visible = !this.quiet;
           this.marker.position.set(c.px[this.selected], c.py[this.selected] + 0.4, c.pz[this.selected]);
           // The ring keeps about the same size on screen, so it circles an animal up close and still shows from afar.
           this.marker.scale.setScalar(Math.max(0.4, this.camera.position.distanceTo(this.marker.position) * 0.022));
-          if (this.following && !this.focusAnim) {
+          if (this.following && !this.flight) {
             const t = this.controls.target;
             const dx = c.px[this.selected] - t.x;
             const dy = c.py[this.selected] - t.y;
@@ -650,6 +783,8 @@ export class Viewer {
           }
         } else this.marker.visible = false;
       }
+      this.marks.group.visible = !this.quiet;
+      this.marks.follow(this.selected, this.creatures);
       this.dirty = true;
     }
     if (this.intro) {
@@ -765,6 +900,8 @@ export class Viewer {
     this.terrain?.geometry.dispose();
     this.controls.dispose();
     this.flora?.dispose();
+    this.overlay.dispose();
+    this.marks.dispose();
     this.renderer.dispose();
   }
 }

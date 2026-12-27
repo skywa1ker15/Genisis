@@ -127,8 +127,26 @@ export const enum Act {
   /** Shown, never chosen: any activity that has it moving through water or air (see visibleAct). */
   Swim = 12,
   Fly = 13,
+  /** On a long journey, to a place remembered or into the unknown. */
+  Trek = 14,
+  /** Contesting food, rank or ground with one of its own kind. */
+  Fight = 15,
+  /** Keeping company with a familiar one: grooming, playing, lying close. */
+  Bond = 16,
+  /** Getting food by a learned technique (see TECHNIQUES). */
+  Craft = 17,
+  /** Lying in wait for prey. */
+  Stalk = 18,
+  /** Turning together on a hunter. */
+  Mob = 19,
 }
-export const ACT_NAMES = ['Idle', 'Wandering', 'Grazing', 'Searching for food', 'Hunting', 'Scavenging', 'Heading to water', 'Drinking', 'Fleeing', 'Courting', 'Following its mother', 'Resting', 'Swimming', 'Flying'] as const;
+export const ACT_NAMES = ['Idle', 'Wandering', 'Grazing', 'Searching for food', 'Hunting', 'Scavenging', 'Heading to water', 'Drinking', 'Fleeing', 'Courting', 'Following its mother', 'Resting', 'Swimming', 'Flying', 'Trekking', 'Fighting', 'Keeping company', 'Working for food', 'Lying in wait', 'Mobbing a hunter'] as const;
+
+/** Places of each sort, familiar individuals, techniques and life events one animal can hold in mind or on record. */
+export const PLACES = 3;
+export const BONDS = 4;
+export const TECHS = 8;
+export const LOG = 10;
 
 export const enum Death {
   Starvation = 0,
@@ -180,10 +198,57 @@ const FIELDS = {
   memY: [Uint16Array, 1],
   /** Species of the father of the litter she carries (cross-breeding). */
   sireSp: [Uint32Array, 1],
+  // ---- The mind (schema 7): see mind.ts ----
+  /** Personality, set by genes, chance and childhood, and shifted by what happens to it. */
+  bold: [Uint8Array, 1],
+  curious: [Uint8Array, 1],
+  temper: [Uint8Array, 1],
+  warmth: [Uint8Array, 1],
+  /** Standing among those it has met: 128 is untested. */
+  rank: [Uint8Array, 1],
+  /** The ground it treats as its own (0 = none). */
+  homeX: [Uint16Array, 1],
+  homeY: [Uint16Array, 1],
+  /** Places it learned to fear, and how much; places where it did well, and how well. */
+  dangerX: [Uint16Array, PLACES],
+  dangerY: [Uint16Array, PLACES],
+  dangerV: [Uint8Array, PLACES],
+  goodX: [Uint16Array, PLACES],
+  goodY: [Uint16Array, PLACES],
+  goodV: [Uint8Array, PLACES],
+  /** Individuals it knows, by identity, and what they are to it: above 128 a friend, below it a rival. */
+  bondId: [Uint32Array, BONDS],
+  bondV: [Uint8Array, BONDS],
+  /** Whom it is following of its own accord (0 = nobody). */
+  leaderId: [Uint32Array, 1],
+  leaderSlot: [Int32Array, 1],
+  /** Techniques: how sure it is of each (0 = unknown), and how good its own way of doing it is. */
+  know: [Uint8Array, TECHS],
+  way: [Uint8Array, TECHS],
+  /** Technique just used with success, plus one, for others to see (0 = none). */
+  doing: [Uint8Array, 1],
+  hoard: [Uint8Array, 1],
+  hoardX: [Uint16Array, 1],
+  hoardY: [Uint16Array, 1],
+  /** Hours of sickness left, and the strain it is sick with or has survived. */
+  ill: [Uint8Array, 1],
+  strain: [Uint8Array, 1],
+  young: [Uint16Array, 1],
+  /** The region it was last counted in, plus one (see observatory.ts). */
+  region: [Uint16Array, 1],
   genome: [Uint8Array, GENES],
   mate: [Uint8Array, GENES],
 } as const;
+/** Each animal's own record of its life (see annals.ts): the latest LOG events. Kept apart so viewers can load it only when asked for. */
+const LOG_FIELDS = {
+  logT: [Uint32Array, LOG],
+  logK: [Uint8Array, LOG],
+  logA: [Uint32Array, LOG],
+} as const;
 type FieldName = keyof typeof FIELDS;
+export const LIFE_LOG_FIELDS = Object.keys(LOG_FIELDS) as (keyof typeof LOG_FIELDS)[];
+/** Fields a checkpoint from before minds existed does not have. */
+const MIND_FROM = 'bold';
 export const LIFE_FIELDS = Object.keys(FIELDS) as FieldName[];
 
 type AnyArray = Uint8Array | Uint16Array | Uint32Array | Int32Array | Float32Array;
@@ -194,6 +259,8 @@ export class Life {
   count = 0;
   alive = 0;
   free: number[] = [];
+  /** Loaded from a checkpoint made before animals had minds: they are given their personalities at the next tick. */
+  mindless = false;
 
   id!: Uint32Array;
   species!: Uint32Array;
@@ -231,6 +298,36 @@ export class Life {
   memX!: Uint16Array;
   memY!: Uint16Array;
   sireSp!: Uint32Array;
+  bold!: Uint8Array;
+  curious!: Uint8Array;
+  temper!: Uint8Array;
+  warmth!: Uint8Array;
+  rank!: Uint8Array;
+  homeX!: Uint16Array;
+  homeY!: Uint16Array;
+  dangerX!: Uint16Array;
+  dangerY!: Uint16Array;
+  dangerV!: Uint8Array;
+  goodX!: Uint16Array;
+  goodY!: Uint16Array;
+  goodV!: Uint8Array;
+  bondId!: Uint32Array;
+  bondV!: Uint8Array;
+  leaderId!: Uint32Array;
+  leaderSlot!: Int32Array;
+  know!: Uint8Array;
+  way!: Uint8Array;
+  doing!: Uint8Array;
+  hoard!: Uint8Array;
+  hoardX!: Uint16Array;
+  hoardY!: Uint16Array;
+  ill!: Uint8Array;
+  strain!: Uint8Array;
+  young!: Uint16Array;
+  region!: Uint16Array;
+  logT!: Uint32Array;
+  logK!: Uint8Array;
+  logA!: Uint32Array;
   genome!: Uint8Array;
   mate!: Uint8Array;
 
@@ -261,8 +358,9 @@ export class Life {
 
   private allocate(cap: number): void {
     const self = this as unknown as Record<string, AnyArray>;
-    for (const name of LIFE_FIELDS) {
-      const [Ctor, per] = FIELDS[name];
+    const all = { ...FIELDS, ...LOG_FIELDS } as unknown as Record<string, readonly [typeof Uint8Array, number]>;
+    for (const name of [...LIFE_FIELDS, ...LIFE_LOG_FIELDS]) {
+      const [Ctor, per] = all[name];
       const arr = new Ctor(cap * per);
       if (self[name]) arr.set(self[name].subarray(0, Math.min(self[name].length, arr.length)) as never);
       self[name] = arr;
@@ -354,8 +452,8 @@ export class Life {
   }
 
   /** Bytes of one persisted field for the used slots. */
-  fieldBytes(name: FieldName): Uint8Array {
-    const [, per] = FIELDS[name];
+  fieldBytes(name: FieldName | (typeof LIFE_LOG_FIELDS)[number]): Uint8Array {
+    const [, per] = ({ ...FIELDS, ...LOG_FIELDS } as Record<string, readonly [unknown, number]>)[name];
     const arr = (this as unknown as Record<string, AnyArray>)[name].subarray(0, this.count * per);
     return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
   }
@@ -364,7 +462,16 @@ export class Life {
     const life = new Life(Math.max(4096, 1 << Math.ceil(Math.log2(Math.max(1, count + 1)))));
     life.count = count;
     const self = life as unknown as Record<string, AnyArray>;
+    const minds = get(`life.${MIND_FROM}`) !== undefined;
+    life.mindless = !minds;
+    const known = Object.keys(FIELDS);
+    const mind = new Set(known.slice(known.indexOf(MIND_FROM), known.indexOf('genome')));
+    for (const name of LIFE_LOG_FIELDS) {
+      const bytes = get(`life.${name}`);
+      if (bytes) new Uint8Array(self[name].buffer).set(bytes);
+    }
     for (const name of LIFE_FIELDS) {
+      if (!minds && mind.has(name)) continue;
       const [Ctor, per] = FIELDS[name];
       const bytes = get(`life.${name}`);
       const want = count * per * Ctor.BYTES_PER_ELEMENT;

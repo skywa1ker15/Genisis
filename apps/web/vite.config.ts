@@ -49,6 +49,7 @@ export default defineConfig({
         story: fileURLToPath(new URL('./story.html', import.meta.url)),
         evolution: fileURLToPath(new URL('./evolution.html', import.meta.url)),
         history: fileURLToPath(new URL('./history.html', import.meta.url)),
+        observatory: fileURLToPath(new URL('./observatory.html', import.meta.url)),
       },
     },
   },

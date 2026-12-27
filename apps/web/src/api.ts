@@ -1,5 +1,5 @@
 /** Talks to the GENESIS API. The passphrase itself never leaves this device. */
-import { decodeReplay, decodeSnapshot, type Replay, type StaticWorld, type World } from '@genesis/engine';
+import { attachAnnals, decodeReplay, decodeSnapshot, type Replay, type StaticWorld, type World } from '@genesis/engine';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -57,6 +57,8 @@ export interface Head {
   genesisAt: number;
   lastRunAt: number;
   replay: { startTick: number; endTick: number; frames: number; gzBytes: number; chunkCount: number; sha256: string; firstChunk: number } | null;
+  /** The life records and family ledger, published beside the world as annals.bin.gz (absent from older checkpoints). */
+  annals?: { gzBytes: number; sha256: string } | null;
 }
 export interface EventRow {
   id: number;
@@ -140,6 +142,17 @@ async function staticBlob(name: string, sha256: string): Promise<Uint8Array> {
   return new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 }
 
+/** The life records of a checkpoint: a file of their own, since most visits never need them. Null if none were published. */
+async function staticAnnals(head: Head): Promise<Uint8Array | null> {
+  if (head.annals) return staticBlob('annals.bin.gz', head.annals.sha256);
+  const res = await fetch(`${DATA}annals.bin.gz?v=${head.version}`);
+  if (!res.ok) return null;
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  // A server may have unpacked it already, or answered with a page of its own.
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes[4] === 0x7b ? bytes : null;
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+}
+
 let staticEvents: Promise<EventRow[]> | null = null;
 const staticApi = {
   async status(): Promise<Status> {
@@ -195,6 +208,13 @@ const liveApi = {
     if (!head.replay || head.replay.frames === 0) return null;
     const bytes = STATIC ? await staticBlob('replay.bin.gz', head.replay.sha256) : await fetchBlob(head.version, head.replay.firstChunk, head.replay.chunkCount, head.replay.sha256);
     return decodeReplay(bytes);
+  },
+
+  /** Give a world its life records and family ledger. False if none were published for this very checkpoint. */
+  async loadAnnals(head: Head, world: World): Promise<boolean> {
+    if (!STATIC) return false;
+    const bytes = await staticAnnals(head);
+    return !!bytes && attachAnnals(world, bytes);
   },
 };
 

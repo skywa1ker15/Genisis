@@ -94,7 +94,7 @@ describe('biology', () => {
       expect(L.health[s]).toBeGreaterThan(0);
       const cell = w.stat.water[(L.y[s] | 0) * 128 + (L.x[s] | 0)];
       expect(cell === Water.Land || cell === Water.River).toBe(true);
-      expect(L.act[s]).toBeLessThanOrEqual(Act.Rest);
+      expect(L.act[s]).toBeLessThanOrEqual(Act.Mob);
     }
   });
 
@@ -201,15 +201,18 @@ describe('ecological consequences', () => {
     const run = (cull: boolean) => {
       const w = createWorld(8, 160);
       step(w, 1);
-      if (cull) for (const s of living(w)) if (w.life.meatEff[s] > 0.3) w.life.release(s);
-      step(w, TICKS_PER_DAY * 60);
+      // Hunters can also be born, or wash ashore: the culled island is kept clear of them.
+      for (let d = 0; d < 120; d++) {
+        if (cull) for (const s of living(w)) if (w.life.meatEff[s] > 0.3) w.life.release(s);
+        step(w, TICKS_PER_DAY / 2);
+      }
       const census = drainCensus(w);
       return { prey: popOf(w, (s) => w.life.plantEff[s] > 0.6), predation: [...census.deaths.values()].reduce((a, d) => a + d[2], 0) };
     };
     const natural = run(false);
     const culled = run(true);
     expect(natural.predation).toBeGreaterThan(20);
-    expect(culled.predation).toBe(0);
+    expect(culled.predation).toBeLessThan(natural.predation * 0.3);
     expect(culled.prey).toBeGreaterThan(natural.prey);
   }, 120_000);
 

@@ -12,8 +12,10 @@ import { SEA_LEVEL, Water } from './worldgen.ts';
 import { regionName } from './describe.ts';
 import { seasonalOffset } from './environment.ts';
 import { upthrust } from './geology.ts';
-import { arrive, strike } from './life.ts';
-import { Act, CAN_FLY, Death, GENES, Gene, geneticDistance, inventName } from './organisms.ts';
+import { arrive, infect, strike } from './life.ts';
+import { LifeNote, note } from './annals.ts';
+import { fear } from './mind.ts';
+import { Act, CAN_FLY, Death, LOG, GENES, Gene, inventName } from './organisms.ts';
 import type { World } from './world.ts';
 
 export type SpellKind = 'hurricane' | 'blizzard' | 'heatwave' | 'deluge' | 'thunder' | 'plague' | 'blight' | 'bloom' | 'winter' | 'swarm' | 'redtide' | 'radiance' | 'frenzy' | 'exodus';
@@ -123,6 +125,10 @@ function toll(world: World, cause: Death, p: (s: number) => number): number {
     if (q > 0 && world.rng.next() < q) {
       strike(world, s, cause);
       n++;
+    } else if (q > 0.12 && L.logK[s * LOG + LOG - 1] !== LifeNote.Disaster) {
+      // It lived through it, and will not forget where.
+      note(world, s, LifeNote.Disaster, cause);
+      fear(L, s, L.x[s], L.y[s], 200);
     }
   }
   return n;
@@ -232,10 +238,9 @@ export function upheavalDaily(world: World): void {
   for (const s of world.spells) {
     const f = fade(world, s) * s.power;
     if (s.kind === 'plague') {
-      // It follows the blood, not the map: close relatives of its first host fall sick wherever they are, distant ones never do.
-      const pops = new Map<number, number>();
-      for (let k = 0; k < L.count; k++) if (L.id[k]) pops.set(L.species[k], (pops.get(L.species[k]) ?? 0) + 1);
-      const reach = 9 + 7 * s.power;
+      // It takes only to the blood of its first host's kin.
+      // A few fall sick out of nowhere; from there on it goes from body to body (see infect, in life.ts).
+      for (let n = 0, tries = 0; n < 2 + Math.round(6 * f) && tries < 400; tries++) if (infect(world, someone(world), (s.id % 255) + 1)) n++;
       if (rng.next() < 0.012) {
         // Now and then it changes, and finds itself a new kind of victim.
         let k = rng.int(L.count);
@@ -251,12 +256,6 @@ export function upheavalDaily(world: World): void {
           world.events.push({ tick: world.tick, type: 'plague', significance: 5, title: `The ${s.name} plague mutates and leaps from the ${from ?? 'last kind'} to the ${world.species.find((sp) => sp.id === s.species)?.name}`, detail: { spell: s.id, name: s.name, species: s.species }, refKind: 'species', refId: s.species, x: clampCell(world, s.x), y: clampCell(world, s.y) });
         }
       }
-      s.killed += toll(world, Death.Disease, (k) => {
-        const crowd = Math.min(1, (pops.get(L.species[k])! / Math.max(1, L.alive)) * 6);
-        if (crowd < 0.02) return 0;
-        const d = geneticDistance(L.genome, k * GENES, s.host!, 0);
-        return d >= reach ? 0 : 0.24 * f * crowd * (1 - d / reach);
-      });
     } else if (s.kind === 'blight') {
       disc(world, s.x, s.y, s.r, (i, d2) => {
         if (stat.water[i] === Water.Land && vegetation[i] > 20) vegetation[i] -= Math.round(vegetation[i] * 0.09 * f * (1 - d2));

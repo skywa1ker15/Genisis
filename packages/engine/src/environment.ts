@@ -246,6 +246,7 @@ function growWaterPlants(world: World, beds: Uint32Array, tOffset: number): void
 export function dailyStep(world: World): void {
   const { stat, vegetation, moisture, soil, rng, size } = world;
   const { land, baseTemp, slope, water } = stat;
+  const { pollen, blocks } = world.cache;
   const date = worldDate(world.tick);
   const tOffset = seasonalOffset(date.yearPhase) + climateOffset(world);
 
@@ -272,7 +273,8 @@ export function dailyStep(world: World): void {
       }
     } else {
       let dv = 0;
-      if (v < cap) dv = 0.04 * suit * v * (1 - v / cap);
+      // Plants that small animals and flyers visit set more seed.
+      if (v < cap) dv = 0.04 * suit * v * (1 - v / cap) * (0.88 + 0.24 * pollen[(((i / size) | 0) >> 4) * blocks + ((i % size) >> 4)]);
       else dv = -(v - cap) * 0.008;
       if (m < 12) dv -= 1.5; // drought stress
       if (t < -18) dv -= 0.4; // hard frost dieback

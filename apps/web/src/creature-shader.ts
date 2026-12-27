@@ -19,8 +19,8 @@ attribute vec4 aSkin;  // material, along, around, shade
 attribute vec4 iPos;   // x, y, z, heading
 attribute vec4 iBody;  // slot, scale, ground slope along x and z
 attribute vec4 iGait;  // step phase, stride, walk-to-run, head lowered
-attribute vec4 iState; // lying down, swimming, wings open, wingbeat strength
-attribute vec4 iMisc;  // wingbeat phase, roll, pitch, head turned
+attribute vec4 iState; // lying down, swimming, wings open, wingbeat strength (forefeet at work, for an animal on the ground)
+attribute vec4 iMisc;  // wingbeat phase (or that of the forefeet), roll, pitch, head turned
 uniform highp usampler2D uMorph;
 uniform highp sampler2D uLook;
 uniform float uTime;
@@ -149,6 +149,16 @@ void poseCreature(out vec3 p, out vec3 n) {
       a1 += lying * -0.95 * up;
       a2 += lying * 1.75 * up;
       a3 += lying * -2.1 * up;
+    }
+    // Forefeet at work: scraping at the ground in turn, or stretched out flat in a play bow.
+    float paws = iState.w * (1.0 - step(0.001, air)) * arms;
+    if (front && paws != 0.0) {
+      float dig = max(paws, 0.0);
+      float bow = max(-paws, 0.0);
+      float ph2 = iMisc.x + left * 3.14159;
+      a1 += dig * (-0.5 + 0.55 * sin(ph2)) - bow * 1.05;
+      a2 += dig * (0.55 + 0.5 * cos(ph2)) + bow * 0.25;
+      a3 += dig * 0.3;
     }
     // Swimming: paddle if it has feet, sweep if it has flippers.
     if (wet > 0.0) {
@@ -529,6 +539,49 @@ void main() {
   float d = dot(vUv, vUv);
   if (d > 1.0) discard;
   gl_FragColor = vec4(vFade.yzw, vFade.x * (1.0 - d) * (1.0 - d * 0.5));
+}`,
+  });
+}
+
+/** Dust kicked up where animals fight, charge and dig: three soft puffs to an animal, rising and thinning, facing the viewer. */
+export function dustMaterial(shared: CreatureUniforms): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: { uTime: shared.uTime },
+    vertexShader: /* glsl */ `
+attribute vec4 iPos;  // place, own number
+attribute vec4 iBody; // size, strength, daylight
+uniform float uTime;
+varying vec2 vUv;
+flat varying vec3 vLook; // own number, strength, daylight
+void main() {
+  vUv = position.xz;
+  vLook = vec3(iPos.w, iBody.y, iBody.z);
+  vec3 right = vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x);
+  vec3 up = vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y);
+  vec3 p = iPos.xyz + vec3(0.0, 0.42 * iBody.x, 0.0) + (right * position.x + up * position.z * 0.62) * iBody.x * 1.15;
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`,
+    fragmentShader: /* glsl */ `
+uniform float uTime;
+varying vec2 vUv;
+flat varying vec3 vLook;
+void main() {
+  float a = 0.0;
+  for (int i = 0; i < 3; i++) {
+    float k = float(i);
+    float life = fract(uTime * (0.75 + 0.2 * fract(vLook.x * 7.0 + k * 0.3)) + vLook.x * 9.0 + k * 0.333);
+    vec2 at = vec2((fract(vLook.x * 13.0 + k * 0.41) - 0.5) * (0.5 + life), -0.55 + 0.75 * life);
+    float d = length(vUv - at) / (0.16 + 0.34 * life);
+    a += (1.0 - smoothstep(0.2, 1.0, d)) * (1.0 - life) * smoothstep(0.0, 0.12, life);
+  }
+  a *= vLook.y * 0.5 * smoothstep(1.0, 0.8, max(abs(vUv.x), abs(vUv.y)));
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(vec3(0.62, 0.52, 0.38) * mix(0.16, 0.95, vLook.z), a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`,
   });
 }

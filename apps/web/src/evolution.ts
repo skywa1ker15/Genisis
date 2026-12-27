@@ -17,7 +17,7 @@ import { DAYS_PER_YEAR, GENE_NAMES, Gene, TICKS_PER_DAY, TICKS_PER_YEAR, dayLabe
 import { HUES, OTHER, el, hideTip, showTip, svg, timeChart, type Chart, type Kid } from './charts.ts';
 import { restoreScroll, watchWorld } from './live.ts';
 import { portraitSvg } from './portrait.ts';
-import { DATA, EVENT_ICONS, PLAN_GENES, getJson, islands } from './records.ts';
+import { DATA, EVENT_ICONS, PLAN_GENES, getJson, islands, showCurrentPage } from './records.ts';
 
 // ------------------------------------------------------------------ data ---
 interface Kind {
@@ -1019,4 +1019,5 @@ async function start(): Promise<void> {
   phone.addEventListener('change', () => document.body.classList.toggle('ev-sheet-open', state.kind !== null && phone.matches));
 }
 
+showCurrentPage();
 void start();

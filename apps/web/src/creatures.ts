@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { ACT_NAMES, Act, GENES, Gene, REPLAY_EMPTY, REPLAY_NEW, Water, type Replay, type ReplayLook, type World } from '@genesis/engine';
 import { GENE_TRAITS, Joint, Trait, creatureModel, type Model } from './creature-models.ts';
-import { LOOK_ROW, LOOK_TEXELS, POSE_FLOATS, creatureMaterial, shadowMaterial, wakeMaterial, type CreatureUniforms } from './creature-shader.ts';
+import { LOOK_ROW, LOOK_TEXELS, POSE_FLOATS, creatureMaterial, dustMaterial, shadowMaterial, wakeMaterial, type CreatureUniforms } from './creature-shader.ts';
 import { glowHue, hornForms, novelty, warningColour } from './portrait.ts';
 import type { Quality } from './viewer.ts';
 
@@ -53,8 +53,18 @@ const enum Ease {
   Beat = 10,
   SlopeX = 11,
   SlopeZ = 12,
+  /** Front legs at work: digging above zero, stretched out in a play bow below it. */
+  Paws = 13,
+  /** How far it is drawn from its recorded spot, to stand properly beside the animal it is dealing with. */
+  AsideX = 14,
+  AsideZ = 15,
 }
-const EASED = 13;
+const EASED = 16;
+/** Acts that are done to or with another animal, whose place decides which way to face. */
+const TOWARD = new Set<number>([Act.Fight, Act.Bond, Act.Mob, Act.Stalk]);
+/** How far, in cells, that other animal may be. */
+const NEAR_CELLS = 5;
+const TAU = Math.PI * 2;
 /** Numbers per ground patch: place, size and slope, strength and colour. */
 const PATCH = 12;
 
@@ -107,6 +117,8 @@ export class CreatureLayer {
   private wing: Float32Array;
   /** The colour each creature lights the ground with after dark. */
   private light: Float32Array;
+  /** Kind of the creature drawn in each slot. */
+  private kind: Uint32Array;
   private lamps: THREE.DirectionalLight[] | null = null;
   private t = 0;
   private hold = 0;
@@ -127,6 +139,13 @@ export class CreatureLayer {
   /** How many of each level were drawn last, for tests and tuning. */
   readonly drawn = [0, 0, 0];
   paused = false;
+  /** How fast the recording runs; legs and wings keep in step with it. */
+  speed = 1;
+  /** The animal each fighter, friend, mobber or stalker is dealing with, or -1. */
+  private partner: Int32Array;
+  private pairedAt = -2;
+  /** Puffs of dust where animals fight, charge and dig. */
+  private dust: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
 
   constructor(
     private scene: THREE.Scene,
@@ -159,7 +178,9 @@ export class CreatureLayer {
     this.swim = new Float32Array(n);
     this.wing = new Float32Array(n);
     this.light = new Float32Array(n * 3);
+    this.kind = new Uint32Array(n);
     this.validFrom = new Uint8Array(n);
+    this.partner = new Int32Array(n).fill(-1);
     for (let s = 0; s < n; s++) {
       this.gait[s] = ((s * 0.618) % 1) * Math.PI * 2;
       this.flap[s] = ((s * 0.414) % 1) * Math.PI * 2;
@@ -188,7 +209,8 @@ export class CreatureLayer {
     });
     this.shadows = this.patches(n, shadowMaterial(), 1, true);
     this.wakes = this.patches(Math.min(n, 1500), wakeMaterial(this.uniforms), 3, false);
-    this.group.add(this.shadows, this.wakes);
+    this.dust = this.patches(Math.min(n, 260), dustMaterial(this.uniforms), 4, true);
+    this.group.add(this.shadows, this.wakes, this.dust);
 
     if (replay && this.frames > 0) {
       this.looksByFrame = Array.from({ length: this.frames }, () => []);
@@ -347,6 +369,7 @@ export class CreatureLayer {
     this.looks.needsUpdate = true;
 
     this.scale[slot] = (0.45 + 1.2 * Math.sqrt(mass)) * (0.45 + 0.55 * adult) * this.unit;
+    this.kind[slot] = l.species;
     this.swim[slot] = swim;
     this.wing[slot] = wing;
     const q = slot * 4;
@@ -355,6 +378,11 @@ export class CreatureLayer {
     this.build[q + 2] = back;
     this.build[q + 3] = Math.max(0.12, j[Joint.HindHip]);
     this.shown[slot] = 0; // a newcomer takes its pose at once rather than easing out of its predecessor's
+  }
+
+  /** Height of a slot's animal in the scene, more or less. */
+  sizeOf(slot: number): number {
+    return this.scale[slot] ?? this.unit;
   }
 
   /** True if the creature now drawn in this slot is the one alive in the live world. */
@@ -409,11 +437,76 @@ export class CreatureLayer {
     return (h(i) * (1 - fx) + h(i + 1) * fx) * (1 - fy) + (h(i + size) * (1 - fx) + h(i + size + 1) * fx) * fy;
   }
 
+  /** What the animal in a slot is doing at this moment of the recording (an Act), or -1 if it is not there. */
+  actOf(slot: number): number {
+    if (slot < 0 || slot >= this.slots) return -1;
+    if (this.replay && this.frames > 0) {
+      const a = this.replay.act[Math.min(this.frames - 1, Math.floor(this.t))][slot];
+      return a === undefined || a === REPLAY_EMPTY ? -1 : a & 0x7f;
+    }
+    const L = this.world.life;
+    return slot < L.count && L.id[slot] ? L.act[slot] : -1;
+  }
+
+  /** Find whom each fighter, friend, mobber and stalker is dealing with: the nearest animal that fits. Done once per recorded frame. */
+  private pairUp(frame: number): void {
+    if (this.pairedAt === frame) return;
+    this.pairedAt = frame;
+    const r = this.frames > 0 ? this.replay : null;
+    const L = this.world.life;
+    const n = r ? r.slots : L.count;
+    const act = r ? r.act[frame] : L.act;
+    const xs = r ? r.x[frame] : L.x;
+    const ys = r ? r.y[frame] : L.y;
+    const cell = NEAR_CELLS * (r ? r.scale : 1);
+    const at = (s: number) => (r ? act[s] !== REPLAY_EMPTY : L.id[s] !== 0);
+    const busy: number[] = [];
+    const wanted = new Set<number>();
+    this.partner.fill(-1);
+    for (let s = 0; s < n; s++) {
+      if (!at(s) || !TOWARD.has(act[s] & 0x7f)) continue;
+      busy.push(s);
+      const cx = Math.floor(xs[s] / cell);
+      const cy = Math.floor(ys[s] / cell);
+      for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) wanted.add((cy + v) * 65536 + cx + u);
+    }
+    if (!busy.length) return;
+    const bins = new Map<number, number[]>();
+    for (let s = 0; s < n; s++) {
+      if (!at(s)) continue;
+      const key = Math.floor(ys[s] / cell) * 65536 + Math.floor(xs[s] / cell);
+      if (!wanted.has(key)) continue;
+      const b = bins.get(key);
+      if (b) b.push(s);
+      else bins.set(key, [s]);
+    }
+    const fits = (mine: number, other: number, same: boolean) =>
+      mine === Act.Fight ? other === Act.Fight && same : mine === Act.Bond ? other === Act.Bond : mine === Act.Mob ? other === Act.Hunt || other === Act.Stalk : !same;
+    for (const s of busy) {
+      const mine = act[s] & 0x7f;
+      const cx = Math.floor(xs[s] / cell);
+      const cy = Math.floor(ys[s] / cell);
+      let best = cell * cell;
+      for (let v = -1; v <= 1; v++) {
+        for (let u = -1; u <= 1; u++) {
+          for (const o of bins.get((cy + v) * 65536 + cx + u) ?? []) {
+            if (o === s) continue;
+            const d = (xs[o] - xs[s]) ** 2 + (ys[o] - ys[s]) ** 2;
+            if (d < best && fits(mine, act[o] & 0x7f, this.kind[o] === this.kind[s])) {
+              best = d;
+              this.partner[s] = o;
+            }
+          }
+        }
+      }
+    }
+  }
+
   /** Advance the recording and pose every creature. */
   update(dt: number): void {
     const size = this.world.size;
     const half = size / 2;
-    const step = this.paused ? 0 : dt; // a paused recording stands still, legs and wings included
+    const step = this.paused ? 0 : dt * this.speed; // a paused recording stands still, legs and wings included
     this.clock += step;
     this.uniforms.uTime.value = this.clock % 3600;
     const r = this.frames > 0 ? this.replay : null;
@@ -426,7 +519,7 @@ export class CreatureLayer {
         if (this.t >= this.frames - 1) {
           this.hold += dt;
           if (this.hold > HOLD_SECONDS) this.restart();
-        } else this.t = Math.min(this.frames - 1, this.t + dt * FRAMES_PER_SECOND);
+        } else this.t = Math.min(this.frames - 1, this.t + step * FRAMES_PER_SECOND);
       }
       f0 = Math.floor(this.t);
       f1 = Math.min(this.frames - 1, f0 + 1);
@@ -438,7 +531,10 @@ export class CreatureLayer {
         for (const l of this.looksByFrame[this.applied]) this.applyLook(l);
       }
     }
+    this.pairUp(f0);
     const L = this.world.life;
+    // Sickness is known for the end of the recording only, so it shows over its second half.
+    const ill = !r || this.t > this.frames / 2 ? L.ill : null;
     const water = this.world.stat.water;
     const fb = Math.max(0, f0 - 1);
     const fn = Math.min(this.frames - 1, f1 + 1);
@@ -534,7 +630,38 @@ export class CreatureLayer {
       const speed = Math.sqrt(vx * vx + vy * vy);
       const pace = speed / scale; // body lengths a second
       let turn = 0;
-      if (speed > 0.06) {
+      // Each animal keeps its own time in everything it repeats: no two nod, dig or display together.
+      const own = (s * 0.7548776662) % 1;
+      const beat = this.clock * (0.82 + 0.36 * own) + own * 97;
+      const mate = this.partner[s];
+      let faceX = 0;
+      let faceZ = 0;
+      let apart = 0;
+      if (mate >= 0 && this.shown[mate]) {
+        const m = mate * EASED;
+        faceX = this.px[mate] - E[m + Ease.AsideX] - wx;
+        faceZ = this.pz[mate] - E[m + Ease.AsideZ] - wz;
+        apart = Math.sqrt(faceX * faceX + faceZ * faceZ);
+        if (apart < 0.05) {
+          // On the very same spot: part along a line both agree on.
+          const g = Math.min(s, mate) * 2.4;
+          const side = s < mate ? 1 : -1;
+          faceX = Math.sin(g) * side;
+          faceZ = Math.cos(g) * side;
+        } else {
+          faceX /= apart;
+          faceZ /= apart;
+        }
+      }
+      const facing = (faceX !== 0 || faceZ !== 0) && pace < 0.7;
+      if (facing && !flying) {
+        // Friends lying or standing together settle side by side; everyone else looks the other in the eye.
+        const beside = act === Act.Bond ? [0.5, 0.14, 0][bondMood(s, mate, this.clock)] * (s < mate ? 1 : -1) : 0;
+        let d = Math.atan2(faceX, faceZ) + beside * Math.PI - this.heading[s];
+        d -= Math.round(d / TAU) * TAU;
+        turn = fresh ? d : d * k4;
+        this.heading[s] += turn;
+      } else if (speed > 0.06) {
         let d = Math.atan2(vx, vy) - this.heading[s];
         d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2;
         turn = fresh ? d : d * Math.min(1, step * (3 + pace * 5));
@@ -546,6 +673,10 @@ export class CreatureLayer {
       let run = ramp(0.85, 1.7, pace);
       let head = 0;
       let lying = 0;
+      let paws = 0;
+      let rear = 0; // body tipped back onto the hind legs above zero, chest down below it
+      let ahead = 0; // body lengths thrown forward of where it stands
+      let gap = 0; // body lengths to keep between it and the animal it is dealing with; 0 leaves both where they were
       if (act === Act.Flee || act === Act.Hunt) {
         run = Math.max(run, clamp01(pace * 2.5));
         stride = Math.max(stride, run);
@@ -558,13 +689,83 @@ export class CreatureLayer {
       else if (act === Act.Rest) {
         lying = 1 - ramp(0.05, 0.25, pace);
         head = 0.12;
-      } else if (act === Act.SeekMate) head = -0.35 + 0.12 * Math.sin(this.clock * 5 + s); // a proud, bobbing display
+      } else if (act === Act.SeekMate) head = -0.35 + 0.12 * Math.sin(beat * 5); // a proud, bobbing display
       else if (act === Act.Idle) head = -0.08;
+      else if (act === Act.Trek) {
+        // Head level and still, legs swinging long and even: it is going somewhere.
+        stride = Math.max(stride, 0.62);
+        run *= 0.4;
+        head = 0.13;
+      } else if (act === Act.Fight) {
+        // Square up, then lunge head down; now and then rise on the hind legs.
+        const swing = Math.sin(beat * 2.7);
+        const lunge = swing > 0 ? swing * swing * swing : 0;
+        const rise = ramp(0.55, 0.95, Math.sin(beat * 0.9 + 2)) * (1 - lunge);
+        head = 0.42 * lunge - 0.3 * rise + 0.12;
+        rear = 0.5 * rise - 0.1 * lunge;
+        paws = rise * 0.8;
+        ahead = 0.34 * lunge - 0.1 * (1 - lunge);
+        stride = Math.max(stride, 0.35 + 0.4 * lunge);
+        gap = 1.12;
+      } else if (act === Act.Bond) {
+        const mood = bondMood(s, mate, this.clock);
+        if (mood === 0) {
+          // Lying flank to flank, a head across the other's back.
+          lying = 1 - ramp(0.1, 0.35, pace);
+          head = 0.1 + 0.1 * Math.sin(beat * 0.4);
+          gap = 0.5;
+        } else if (mood === 1) {
+          // Standing shoulder to shoulder, nibbling at the other's neck by turns.
+          const mine = ramp(-0.1, 0.4, Math.sin(this.clock * 0.35 + (mate + s) + (s < mate ? 0 : Math.PI)));
+          head = -0.1 + 0.3 * mine + 0.06 * mine * Math.sin(beat * 9);
+          gap = 0.62;
+        } else {
+          // Play: a bow with the chest on the ground, a bounce, and round again.
+          const turnIn = Math.sin(beat * 1.3);
+          const bow = ramp(0, 0.45, turnIn);
+          const hop = ramp(0.2, 0.7, -turnIn);
+          paws = -bow;
+          rear = -0.34 * bow + 0.3 * hop * Math.max(0, Math.sin(beat * 7));
+          head = -0.45 * bow;
+          stride = Math.max(stride, 0.5 * hop);
+          gap = 1.35;
+        }
+      } else if (act === Act.Craft) {
+        // Bouts of scraping with the forefeet, then the muzzle goes in and the whole body hauls back.
+        const bout = Math.sin(beat * 0.8);
+        const pull = ramp(0, 0.35, bout);
+        head = 0.62 + 0.36 * pull;
+        paws = 1 - pull;
+        rear = pull * (0.1 + 0.09 * Math.sin(beat * 6));
+        ahead = -0.1 * pull * (1 + Math.sin(beat * 6));
+      } else if (act === Act.Stalk) {
+        // Belly low, neck stretched out flat, one slow foot at a time.
+        lying = 0.44;
+        head = 0.4 + 0.03 * Math.sin(beat * 0.7);
+        run = 0;
+        stride *= 0.8;
+      } else if (act === Act.Mob) {
+        // Raised to look big, stamping, with sudden short charges.
+        const swing = Math.sin(beat * 1.7);
+        const charge = swing > 0.3 ? (swing - 0.3) / 0.7 : 0;
+        head = -0.42 + 0.5 * charge;
+        rear = 0.2 * (1 - charge);
+        paws = 0.45 * (1 - charge);
+        ahead = 0.6 * charge;
+        run = Math.max(run, charge);
+        stride = Math.max(stride, 0.3 + 0.7 * charge);
+      }
+      if (ill !== null && s < L.count && ill[s] > 0 && act !== Act.Flee) {
+        // Sick: head hanging, dragging its feet.
+        head = Math.max(head, 0.42 + 0.04 * Math.sin(beat));
+        run *= 0.5;
+        stride *= 0.8;
+      }
       if (wet > 0.5) head = Math.min(head, -0.3 * (1 - swim));
       if (flying) {
         head = 0.1;
-        lying = 0;
-      }
+        lying = paws = rear = ahead = gap = 0;
+      } else if (wet > 0.5) paws = rear = 0;
       const to = (i: number, v: number, f: number) => (E[e + i] += (v - E[e + i]) * (fresh ? 1 : f));
       to(Ease.Stride, flying ? 0 : stride, k7);
       to(Ease.Run, run, k5);
@@ -586,7 +787,7 @@ export class CreatureLayer {
         this.flap[s] = (this.flap[s] + step * (5 + 9 / Math.sqrt(1 + scale)) * (0.35 + 0.65 * E[e + Ease.Beat])) % (Math.PI * 2);
       } else {
         E[e + Ease.Altitude] = 0;
-        to(Ease.Pitch, -0.22 * wet * (1 - swim), k4);
+        to(Ease.Pitch, -0.22 * wet * (1 - swim) - rear, k6);
       }
       if (close || air > 0) {
         // Birds bank into turns; everyone else leans a touch at speed.
@@ -620,17 +821,39 @@ export class CreatureLayer {
       const cadence = Math.min(3.4, pace / length) * (1 - E[e + Ease.Wet]) + E[e + Ease.Wet] * (0.7 + Math.min(1.2, pace * 0.6));
       this.gait[s] = (this.gait[s] + step * cadence * Math.PI * 2) % (Math.PI * 4);
 
-      this.px[s] = wx;
-      this.pz[s] = wz;
+      to(Ease.Paws, paws, k6);
+      let besideX = 0;
+      let besideZ = 0;
+      if (facing && gap > 0 && this.shown[mate]) {
+        // Each covers half the way to the distance they would really keep, but never far from its recorded spot.
+        const move = Math.max(-0.9, Math.min(2.2, (apart - gap * 0.5 * (scale + this.scale[mate])) / 2));
+        besideX = faceX * move;
+        besideZ = faceZ * move;
+      }
+      if (ahead !== 0) {
+        besideX += Math.sin(this.heading[s]) * ahead * scale;
+        besideZ += Math.cos(this.heading[s]) * ahead * scale;
+      }
+      const shifted = besideX !== 0 || besideZ !== 0 || E[e + Ease.AsideX] !== 0 || E[e + Ease.AsideZ] !== 0;
+      if (shifted) {
+        const near = Math.abs(to(Ease.AsideX, besideX, k6)) + Math.abs(to(Ease.AsideZ, besideZ, k6));
+        if (near < 0.002 && besideX === 0 && besideZ === 0) E[e + Ease.AsideX] = E[e + Ease.AsideZ] = 0;
+      }
+      const drawX = wx + E[e + Ease.AsideX];
+      const drawZ = wz + E[e + Ease.AsideZ];
+      this.px[s] = drawX;
+      this.pz[s] = drawZ;
       this.ground[s] = fresh || this.flat[s] ? floor : (this.ground[s] += (floor - this.ground[s]) * k12);
       this.flat[s] = close ? 0 : 1;
       const lift = this.ground[s] + altitude;
       this.py[s] = Math.max(0, lift);
       this.shown[s] = 1;
       const o = s * POSE_FLOATS;
-      P[o] = wx;
-      P[o + 1] = lift - ramp(0.15, 1, dying) * 0.1 * scale;
-      P[o + 2] = wz;
+      P[o] = drawX;
+      // Tipping turns the body about its middle; this keeps the feet it stands on at ground level.
+      const tip = air > 0 || wet > 0.5 ? 0 : Math.abs(E[e + Ease.Pitch]) * 0.33;
+      P[o + 1] = lift + (tip - ramp(0.15, 1, dying) * 0.1) * scale;
+      P[o + 2] = drawZ;
       P[o + 3] = this.heading[s];
       P[o + 4] = s;
       P[o + 5] = scale;
@@ -643,8 +866,9 @@ export class CreatureLayer {
       P[o + 12] = Math.max(E[e + Ease.Lying], ramp(0, 0.7, dying) * 0.8);
       P[o + 13] = E[e + Ease.Wet];
       P[o + 14] = air;
-      P[o + 15] = E[e + Ease.Beat];
-      P[o + 16] = this.flap[s];
+      // On the ground, where wings are folded, the same two numbers work the forefeet.
+      P[o + 15] = air > 0 ? E[e + Ease.Beat] : E[e + Ease.Paws];
+      P[o + 16] = air > 0 ? this.flap[s] : (beat * 11) % TAU;
       P[o + 17] = E[e + Ease.Roll] + ramp(0.2, 1, dying) * (s & 1 ? 1.25 : -1.25) * (1 - E[e + Ease.Wet]);
       P[o + 18] = E[e + Ease.Pitch];
       P[o + 19] = E[e + Ease.Glance];
@@ -678,6 +902,9 @@ export class CreatureLayer {
     const glows = this.light;
     let ns = 0;
     let nw = 0;
+    let nd = 0;
+    const puff = this.dust.geometry.userData as { data: THREE.InstancedInterleavedBuffer; room: number };
+    const dd = puff.data.array as Float32Array;
     let wantNear = 0;
     // However many animals there are, a device draws only so many distant specks: an even sample of them, always the same ones.
     const share = this.settings.farMax / Math.max(1, this.specks);
@@ -745,6 +972,24 @@ export class CreatureLayer {
         wd[at + 5] = clamp01(0.15 + P[o + 9]);
       }
     }
+    // Dust hangs where feet are scuffing hard: fighting, charging, digging.
+    const f0 = this.frames > 0 ? Math.floor(this.t) : 0;
+    const acts = this.frames > 0 ? this.replay!.act[f0] : this.world.life.act;
+    for (let s = 0; s < acts.length && nd < puff.room; s++) {
+      const act = acts[s] & 0x7f;
+      if ((act !== Act.Fight && act !== Act.Mob && act !== Act.Craft) || !this.shown[s] || this.level[s] > 1) continue;
+      const o = s * POSE_FLOATS;
+      if (P[o + 13] > 0.2 || P[o + 14] > 0) continue;
+      const at = nd++ * PATCH;
+      const front = act === Act.Craft ? 0.15 : act === Act.Fight ? 0.35 : -0.1;
+      dd[at] = P[o] + Math.sin(P[o + 3]) * front * P[o + 5];
+      dd[at + 1] = this.ground[s];
+      dd[at + 2] = P[o + 2] + Math.cos(P[o + 3]) * front * P[o + 5];
+      dd[at + 3] = (s * 0.6180339887) % 1;
+      dd[at + 4] = P[o + 5];
+      dd[at + 5] = act === Act.Craft ? 0.45 * Math.max(0, P[o + 15]) : 0.4 + 0.5 * P[o + 9];
+      dd[at + 6] = 1 - dark;
+    }
     // In a crowd, ask for a bigger size on screen before spending a detailed body on it.
     this.specks = specks;
     const over = Math.max(wantNear / this.settings.nearMax, n[1] / this.settings.midMax);
@@ -764,17 +1009,25 @@ export class CreatureLayer {
     });
     send(this.shadows, shade.data, ns);
     send(this.wakes, wake.data, nw);
+    send(this.dust, puff.data, nd);
   }
 
   dispose(): void {
     this.scene.remove(this.group);
     if (this.scene.onBeforeRender === this.hook) this.scene.onBeforeRender = this.hadHook;
-    for (const m of [...this.levels.map((l) => l.mesh), this.shadows, this.wakes]) {
+    for (const m of [...this.levels.map((l) => l.mesh), this.shadows, this.wakes, this.dust]) {
       m.geometry.dispose();
       m.material.dispose();
     }
     this.looks.dispose();
   }
+}
+
+/** How two friends are spending this while together: 0 lying close, 1 grooming, 2 playing. Both sides reach the same answer, and it changes now and then. */
+function bondMood(s: number, mate: number, clock: number): number {
+  const pair = mate < 0 ? s : Math.min(s, mate) * 31 + Math.max(s, mate);
+  const own = (pair * 0.6180339887) % 1;
+  return Math.floor(((own * 7 + Math.floor(clock / (14 + 9 * own) + own * 5) * 0.37) % 1) * 3);
 }
 
 /** How far to bend the neck, and tilt the head, for the muzzle to reach the ground. */

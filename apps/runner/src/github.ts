@@ -18,6 +18,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, read
 import { join } from 'node:path';
 import { createHash, getRandomValues, randomInt } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import {
   DEATH_NAMES,
   ReplayRecorder,
@@ -30,6 +31,7 @@ import {
   decodeSnapshot,
   drainCensus,
   drainEvents,
+  encodeAnnals,
   encodeSnapshot,
   expandWorld,
   seaDue,
@@ -51,8 +53,8 @@ import { writeExtras } from './site-extras.ts';
 import type { SqlExecutor } from './sql.ts';
 
 const HOUR = 3_600_000;
-/** How fast the world runs: ten world years (1,000 days) per real day. */
-export const WORLD_YEARS_PER_REAL_DAY = 10;
+/** How fast the world runs: ten world years (1,000 days) per real day, unless GENESIS_YEARS_PER_DAY says otherwise. A change takes over from the last tick lived. */
+export const WORLD_YEARS_PER_REAL_DAY = Math.min(200, Math.max(0.1, Number(process.env.GENESIS_YEARS_PER_DAY) || 10));
 export const PACE = (WORLD_YEARS_PER_REAL_DAY * TICKS_PER_YEAR) / 24; // 6 000 ticks per real hour
 /**
  * Events in the chronicle file before the oldest routine ones make way. Notable events are never
@@ -613,8 +615,11 @@ export function writeSite(stateDir: string, site: string): void {
   const meta = store.meta();
   if (!meta) throw new Error('There is no world to publish yet.');
   mkdirSync(join(site, 'days'), { recursive: true });
-  const world = readFileSync(store.p('world.gns.gz'));
-  copyFileSync(store.p('world.gns.gz'), join(site, 'world.gns.gz'));
+  // Viewers get the world without every animal's life record, and fetch those apart when somebody asks for one.
+  const full = decodeSnapshot(new Uint8Array(gunzipSync(readFileSync(store.p('world.gns.gz')))));
+  const world = gzipSync(encodeSnapshot(full, { annals: false }), { level: 9 });
+  writeFileSync(join(site, 'world.gns.gz'), world);
+  writeFileSync(join(site, 'annals.bin.gz'), gzipSync(encodeAnnals(full), { level: 9 }));
   let replay = null;
   if (meta.replay && existsSync(store.p('replay.bin.gz'))) {
     const r = readFileSync(store.p('replay.bin.gz'));
@@ -641,6 +646,9 @@ export function writeSite(stateDir: string, site: string): void {
   writeFileSync(join(site, 'days.json'), JSON.stringify(store.days()));
   for (const f of readdirSync(join(stateDir, 'days'))) if (f.endsWith('.png')) copyFileSync(join(stateDir, 'days', f), join(site, 'days', f));
   writeExtras(stateDir, site);
+  // The results of the emergence experiments (apps/lab), as last run.
+  const proof = fileURLToPath(new URL('../../lab/results/validation.json', import.meta.url));
+  if (existsSync(proof)) copyFileSync(proof, join(site, 'validation.json'));
   // The day-by-day history, as it is kept.
   if (existsSync(store.p('history/index.json'))) {
     mkdirSync(join(site, 'history'), { recursive: true });

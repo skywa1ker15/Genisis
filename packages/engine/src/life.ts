@@ -18,9 +18,12 @@
 import { TICKS_PER_DAY, worldDate } from './core.ts';
 import { SEA_LEVEL, SHALLOW_DEPTH, Water } from './worldgen.ts';
 import { lakeBeds, seasonalOffset } from './environment.ts';
+import { Goal, Tech, apt, bond, bondOf, choose, contrast, discover, dread, favour, fear, keepCompany, mindsDaily, newMind, reinforce, shift, skill, tries, watchOther } from './mind.ts';
+import { LifeNote, note } from './annals.ts';
+import { tallyBirths, tallyDeath, tallyKill } from './observatory.ts';
 import { climateOffset, freakOdds, spellTemp, thermalSpells } from './upheaval.ts';
 import { regionName } from './describe.ts';
-import { Act, BODY_PLANS, CAN_FLY, COMPARED, NOVELTIES, NOVELTY_AT, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
+import { Act, BODY_PLANS, CAN_FLY, LOG, PLACES, TECHS, COMPARED, NOVELTIES, NOVELTY_AT, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
 import { capacity, type World } from './world.ts';
 
 /** Energy from one unit of vegetation, before digestion efficiency. */
@@ -65,6 +68,8 @@ export interface LifeCache {
   preyMap: Float32Array;
   /** Adult males per coarse block, by species: the calls and scent a female follows to find a mate. */
   maleMap: Map<number, Uint16Array>;
+  /** How well small grazers and flyers have been carrying pollen and seed about, per coarse block (0..1). */
+  pollen: Float32Array;
   tOffset: number;
 }
 
@@ -75,7 +80,7 @@ export function newCensus(): Census {
 export function newLifeCache(size: number): LifeCache {
   const nb = Math.ceil(size / BUCKET);
   const blocks = Math.ceil(size / BLOCK);
-  return { nb, head: new Int32Array(nb * nb), blocks, foodMap: new Float32Array(blocks * blocks), lowFoodMap: new Float32Array(blocks * blocks), seaMap: new Float32Array(blocks * blocks), preyMap: new Float32Array(blocks * blocks), maleMap: new Map(), tOffset: 0 };
+  return { nb, head: new Int32Array(nb * nb), blocks, foodMap: new Float32Array(blocks * blocks), lowFoodMap: new Float32Array(blocks * blocks), seaMap: new Float32Array(blocks * blocks), preyMap: new Float32Array(blocks * blocks), maleMap: new Map(), pollen: new Float32Array(blocks * blocks).fill(0.5), tOffset: 0 };
 }
 
 // ------------------------------------------------------------- founding ---
@@ -200,6 +205,10 @@ function initOrganism(world: World, s: number, species: number, x: number, y: nu
   L.memY[s] = 0;
   L.sireSp[s] = 0;
   L.mate.fill(0, s * GENES, s * GENES + GENES);
+  newMind(world, s);
+  L.logK.fill(0, s * LOG, s * LOG + LOG);
+  world.ledger.add(L.id[s], motherId, fatherId, species, world.tick);
+  note(world, s, LifeNote.Born, motherId);
 }
 
 // -------------------------------------------------------------- helpers ---
@@ -272,6 +281,8 @@ export function strike(world: World, s: number, cause: Death): void {
 
 function kill(world: World, s: number, cause: Death, leaveCarcass: boolean): void {
   const L = world.life;
+  world.ledger.die(L.id[s], world.tick, cause);
+  tallyDeath(world, L.species[s], cause);
   census(world, L.species[s])[cause]++;
   if (leaveCarcass) {
     const i = (L.y[s] | 0) * world.size + (L.x[s] | 0);
@@ -661,14 +672,14 @@ function giveBirth(world: World, m: number): void {
         continue;
       }
     }
-    // Young start with a share of what their mother knows, more if they are quick learners.
-    const learn = G[so + Gene.Learning] / 255;
-    L.forage[s] = Math.round(L.forage[m] * 0.45 * learn);
-    L.hunt[s] = Math.round(L.hunt[m] * 0.45 * learn);
-    L.memX[s] = L.memX[m];
-    L.memY[s] = L.memY[m];
+    // It is born knowing nothing: what its mother knows it must see her do.
     L.energy[s] = Math.min(L.emax[s], each);
     born++;
+  }
+  if (born) {
+    L.young[m] = Math.min(65535, L.young[m] + born);
+    note(world, m, LifeNote.Young, born);
+    tallyBirths(world, species, born);
   }
   if (crossed) world.census.hybrids += born;
   world.census.births.set(species, (world.census.births.get(species) ?? 0) + born);
@@ -717,6 +728,7 @@ export function arrive(world: World, genome: number[], cx: number, cy: number, n
     L.sex[s] = put & 1;
     L.age[s] = Math.round(L.maturity[s] * (1 + rng.next()));
     L.energy[s] = L.emax[s] * 0.85;
+    note(world, s, LifeNote.Washed);
     put++;
   }
   world.census.arrived = (world.census.arrived ?? 0) + put;
@@ -1175,8 +1187,11 @@ function think(world: World, s: number): void {
   const adult = L.age[s] >= L.maturity[s];
   const meat = L.meatEff[s];
   const plant = L.plantEff[s];
+  const teamed = L.know[s * TECHS + Tech.Pack] > 0;
   const wantPrey = meat > HUNTS && L.rest[s] === 0 && ef < (plant < 0.3 ? 0.7 : 0.5);
-  const preyLimit = mass * (0.6 + 1.2 * aggr);
+  // A team takes on what none of them could alone.
+  const preyLimit = mass * (0.6 + 1.2 * aggr) * (teamed ? 1.7 : 1);
+  const cold = stat.baseTemp[i] + cache.tOffset < -2;
   const pref = L.prefer[s];
   const female = L.sex[s] === 0;
   const fertile = adult && female && L.gest[s] === 0 && L.cool[s] === 0 && ef > 0.72 && L.health[s] > 50;
@@ -1190,6 +1205,10 @@ function think(world: World, s: number): void {
   let mateD = 1e9;
   let kin = 0;
   let kinAdults = 0;
+  let pal = -1;
+  let palD = 1e9;
+  let model = -1;
+  let rival = -1;
   let kx = 0;
   let ky = 0;
   let scanned = 0;
@@ -1216,14 +1235,20 @@ function think(world: World, s: number): void {
           }
           continue;
         }
+        if (L.doing[t] !== 0 && L.doing[t] <= TECHS && d2 < 40 && (model < 0 || rng.next() < 0.5)) model = t;
+        if (d2 < 5 && L.ill[t] !== 0 && L.ill[s] === 0 && L.strain[s] !== L.strain[t] && rng.next() < 0.05) infect(world, s, L.strain[t], t);
         if (L.species[t] === sp) {
           kin++;
+          if (d2 < palD) {
+            pal = t;
+            palD = d2;
+          }
           if (L.age[t] >= L.maturity[t]) kinAdults++;
           kx += dx;
           ky += dy;
           if (fertile && L.sex[t] === 1 && d2 < mateD && suits(L, s, t) && canEnter(world, s, L.x[t], L.y[t]) && L.age[t] >= L.maturity[t] && L.cool[t] === 0 && L.energy[t] > L.emax[t] * 0.4) {
             mate = t;
-            mateD = d2 * (1 - 0.5 * (L.genome[t * GENES + Gene.Glow] / 255)); // a shining suitor seems nearer
+            mateD = d2 * (1 - 0.4 * (L.genome[t * GENES + Gene.Glow] / 255)) * (1.3 - 0.35 * (L.genome[t * GENES + Gene.Crest] / 255) - 0.5 * (L.rank[t] / 255)); // a shining, crested or winning suitor seems nearer
           }
           // Parasites pass between close neighbours.
           if (d2 < 2.25 && L.parasites[t] > L.parasites[s] + 20 && rng.next() < 0.03) L.parasites[s] += 5;
@@ -1248,7 +1273,7 @@ function think(world: World, s: number): void {
           if (wantPrey && L.mass[t] <= preyLimit && L.genome[t * GENES + Gene.Diet] < g[o + Gene.Diet] + 64 && canEnter(world, s, L.x[t], L.y[t])) {
             // A hunter singles out the young and the weak rather than simply the nearest.
             const easy = L.age[t] < L.maturity[t] || L.health[t] < 60 || L.energy[t] < L.emax[t] * 0.3;
-            let cost = easy ? d2 * 0.35 : d2;
+            let cost = (easy ? d2 * 0.35 : d2) * (1.5 - contrast(world, t, (L.y[t] | 0) * size + (L.x[t] | 0), cold)); // what blends in is passed by
             // …and looks first for the kind it has learned to catch, so rarer prey are often passed over.
             if (pref !== 0 && L.species[t] !== pref) cost *= 3;
             if (cost < preyD) {
@@ -1257,7 +1282,7 @@ function think(world: World, s: number): void {
             }
           }
         }
-        if (++scanned >= 48) break scan;
+        if (++scanned >= 40) break scan;
       }
     }
   }
@@ -1268,11 +1293,20 @@ function think(world: World, s: number): void {
   // Desperate animals take risks: thirst and hunger shrink the distance at which they bolt.
   const desperate = L.water[s] < 22 || ef < 0.25;
   // A creature that has survived an attack keeps its distance for a long time afterwards.
-  const caution = sense * (0.35 + 0.65 * (g[o + Gene.Caution] / 255)) * (1 + 0.7 * (L.wary[s] / 255)) * (desperate ? 0.35 : 1);
+  const caution = sense * (0.35 + 0.65 * (g[o + Gene.Caution] / 255)) * (1.3 - 0.6 * (L.bold[s] / 255)) * (1 + 0.7 * (L.wary[s] / 255)) * (desperate ? 0.35 : 1);
   if (threat >= 0 && threatD < caution * caution) {
     const ddx = L.x[threat] - x;
     const ddy = L.y[threat] - y;
     const d = Math.sqrt(ddx * ddx + ddy * ddy) || 1;
+    if (L.act[s] !== Act.Flee) fear(L, s, x, y, 30);
+    if (kinAdults >= 3 && adult && threatD < 60 && tries(world, s, Tech.Mob)) {
+      L.target[s] = threat;
+      L.targetId[s] = L.id[threat];
+      L.timer[s] = 0;
+      L.act[s] = Act.Mob;
+      return;
+    }
+    if (L.act[s] !== Act.Flee && tries(world, s, Tech.Refuge) && toRefuge(world, s, ddx / d, ddy / d)) return;
     let fx = x - ((L.x[threat] - x) / d) * 8;
     let fy = y - ((L.y[threat] - y) / d) * 8;
     if (!canEnter(world, s, fx, fy)) {
@@ -1287,15 +1321,24 @@ function think(world: World, s: number): void {
   }
 
   const act = L.act[s];
-  if (act === Act.Hunt && ef > 0.08) return; // committed to the chase
+  if ((act === Act.Hunt || act === Act.Stalk) && ef > 0.08) return; // committed to the chase
+  if (act === Act.Fight || act === Act.Mob) return; // until it is settled
+  if (model >= 0) watchOther(world, s, model);
+  if (pal >= 0) keepCompany(world, s, pal, palD, ef);
   if (act === Act.Drink && L.water[s] < 95 && !(ef < 0.25 && L.water[s] > 40)) return;
 
   const water = L.water[s];
-  const needWater = water < 22 ? 2 : water < 50 ? 1 : 0;
-  // Plant-eaters feed most of the day; hunters only bother when hungry.
-  const needFood = ef < 0.25 ? 2 : ef < (plant > 0.3 ? 0.8 : 0.7) ? 1 : 0;
+  if ((act === Act.Craft || act === Act.Trek || act === Act.Bond) && water > 25) return; // busy
+  // Somebody on its ground? Only those who hold ground care, and never about a friend.
+  if (pal >= 0 && adult && L.homeX[s] !== 0 && palD < 90 && L.age[pal] >= L.maturity[pal] && (x - L.homeX[s]) ** 2 + (y - L.homeY[s]) ** 2 < 500 && bondOf(L, s, L.id[pal]) < 135) rival = pal;
+  const grown = L.age[s] >= L.maturity[s] * 0.7;
+  const child = !grown && L.motherId[s] !== 0 && L.motherSlot[s] >= 0 && L.id[L.motherSlot[s]] === L.motherId[s];
+  const comfort = Math.abs(stat.baseTemp[i] + cache.tOffset - (-5 + 40 * (g[o + Gene.Thermal] / 255)));
+  // Hunters hold territories: where too many adults already share the ground, none breed.
+  const courting = mate >= 0 && !(meat > 0.5 && kinAdults > 2 + Math.round((g[o + Gene.Social] / 255) * 6));
+  const goal = choose(world, s, { ef, water: water / 100, grazer: plant > 0.3, strain: comfort, mate: courting, pal: pal >= 0 && palD < 60, rival: rival >= 0, young: child, dark: world.tick % 144 < 30 || world.tick % 144 > 118 });
 
-  if (needWater === 2 || (needWater === 1 && needFood < 2)) {
+  if (goal === Goal.Drink) {
     if (drinkRate(world, s, i) > 0) {
       L.act[s] = Act.Drink;
       return;
@@ -1305,8 +1348,12 @@ function think(world: World, s: number): void {
     return;
   }
 
-  if (needFood > 0) {
+  if (goal === Goal.Eat) {
     let poorPatch = -1;
+    if (L.hoard[s] > 60 && ef < 0.6 && canRest(world, s, L.hoardX[s], L.hoardY[s]) && (L.hoardX[s] - x) ** 2 + (L.hoardY[s] - y) ** 2 < 3600 && tries(world, s, Tech.Cache)) {
+      begin(L, s, Tech.Cache, L.hoardX[s] + 0.5, L.hoardY[s] + 0.5);
+      return;
+    }
     // Carrion close by?
     if (meat > 0.04) {
       let best = -1;
@@ -1335,7 +1382,8 @@ function think(world: World, s: number): void {
       L.target[s] = prey;
       L.targetId[s] = L.id[prey];
       L.timer[s] = 0;
-      L.act[s] = Act.Hunt;
+      // In thick cover, one that knows how lets the prey come to it.
+      L.act[s] = world.vegetation[i] > 80 && preyD > 6 && preyD < 90 && tries(world, s, Tech.Ambush) ? Act.Stalk : Act.Hunt;
       return;
     }
     if (plant > 0.15) {
@@ -1365,6 +1413,11 @@ function think(world: World, s: number): void {
         }
       }
       // Graze only where it pays; otherwise remember the best poor patch and look further afield first.
+      // Two at one patch when there is little to go round: the hot-tempered do not share.
+      if (pal >= 0 && palD < 3 && adult && ef < 0.6 && L.age[pal] >= L.maturity[pal] && bondOf(L, s, L.id[pal]) < 165 && rng.next() < 0.035 * (L.temper[s] / 255) ** 2) {
+        challenge(world, s, pal);
+        return;
+      }
       if (best >= 0 && cropRate(world, s, best) * VEG_ENERGY * plant > L.basal[s] * 1.15) {
         // Each to its own corner of the patch, so a herd does not end up on one point.
         L.tx[s] = (best % size) + 0.15 + 0.7 * ((L.id[s] * 0.618034) % 1);
@@ -1374,8 +1427,11 @@ function think(world: World, s: number): void {
       }
       poorPatch = best;
     }
+    // Easy food is not to be had: whatever else it knows how to do comes into its own.
+    if (ef < 0.7 && livelihood(world, s, i, ef, poorPatch)) return;
     // Nothing in reach: head for the most promising neighbouring region.
     if (act === Act.SeekFood) return;
+    if (ef < 0.55 && rng.next() < 0.25 && setOut(world, s, false)) return;
     if (plant < 0.2) {
       // A hunter with nothing in sight follows tracks and scent toward herds further off, or else ranges widely.
       if (rng.next() < 0.6 && towardPrey(world, s)) return;
@@ -1405,7 +1461,7 @@ function think(world: World, s: number): void {
         const onLand = cache.lowFoodMap[b] + (cache.foodMap[b] - cache.lowFoodMap[b]) * foodReach;
         const inSea = swim >= 0.1 ? cache.seaMap[b] * (0.3 + 0.9 * swim) : 0;
         if (isSea(world, centre) && inSea === 0 && (far === 1 || onLand === 0)) continue;
-        const v = plant * (inSea > onLand ? inSea : onLand) - Math.abs(stat.baseTemp[centre] + cache.tOffset - opt) * 1.5 + rng.next() * 12;
+        const v = plant * (inSea > onLand ? inSea : onLand) - Math.abs(stat.baseTemp[centre] + cache.tOffset - opt) * 1.5 - dread(L, s, xx * BLOCK + 8, yy * BLOCK + 8) * 0.35 + rng.next() * 12;
         if (v > bestV) {
           bestV = v;
           bestB = b;
@@ -1440,6 +1496,7 @@ function think(world: World, s: number): void {
   {
     const opt = -5 + 40 * (g[o + Gene.Thermal] / 255);
     const here = Math.abs(stat.baseTemp[i] + cache.tOffset - opt);
+    if (goal === Goal.Comfort && rng.next() < 0.3 && setOut(world, s, true)) return;
     if (here > 12 && act !== Act.Wander) {
       let bestD = here - 1;
       let bx = -1;
@@ -1464,6 +1521,44 @@ function think(world: World, s: number): void {
     }
   }
 
+  // ---- Doing well here: worth remembering, and for those who hold ground, worth keeping ----
+  if (ef > 0.8 && comfort < 9 && rng.next() < 0.02) {
+    favour(L, s, x, y, 25);
+    if (adult && L.homeX[s] === 0 && L.leaderId[s] === 0 && (meat > 0.5 || L.temper[s] > 170) && rng.next() < 0.3) {
+      L.homeX[s] = cx;
+      L.homeY[s] = cy;
+      note(world, s, LifeNote.Settled, cx * 65536 + cy);
+    }
+  }
+  if (goal === Goal.Ground && rival >= 0) {
+    challenge(world, s, rival);
+    return;
+  }
+  if (goal === Goal.Company && pal >= 0) {
+    L.target[s] = pal;
+    L.targetId[s] = L.id[pal];
+    L.timer[s] = 0;
+    L.act[s] = Act.Bond;
+    return;
+  }
+  if (goal === Goal.Lead && L.leaderId[s] !== 0) {
+    const l = L.leaderSlot[s];
+    if (l >= 0 && L.id[l] === L.leaderId[s]) {
+      // Where the one in front goes on a journey, the others go too, and so come to know the way.
+      const on = L.act[l] === Act.Trek;
+      const tx = (on ? L.tx[l] : L.x[l]) + rng.range(-4, 4);
+      const ty = (on ? L.ty[l] : L.y[l]) + rng.range(-4, 4);
+      if ((tx - x) ** 2 + (ty - y) ** 2 > 20 && canRest(world, s, tx, ty)) {
+        L.tx[s] = tx;
+        L.ty[s] = ty;
+        L.timer[s] = 0;
+        L.act[s] = on ? Act.Trek : Act.Wander;
+        return;
+      }
+    }
+  }
+  if (goal === Goal.Explore && adult && rng.next() < 0.04 && setOut(world, s, false)) return;
+
   // ---- Comfortable: family, courtship, company ----
   if (!adult && L.motherId[s] !== 0) {
     const m = L.motherSlot[s];
@@ -1472,8 +1567,7 @@ function think(world: World, s: number): void {
       return;
     }
   }
-  // Hunters hold territories: where too many adults already share the ground, none breed.
-  if (mate >= 0 && !(meat > 0.5 && kinAdults > 2 + Math.round((g[o + Gene.Social] / 255) * 6))) {
+  if (courting) {
     L.target[s] = mate;
     L.targetId[s] = L.id[mate];
     L.act[s] = Act.SeekMate;
@@ -1485,7 +1579,7 @@ function think(world: World, s: number): void {
     L.act[s] = Act.Graze;
     return;
   }
-  if (kin > 0 && g[o + Gene.Social] > 100) {
+  if (kin > 0 && L.warmth[s] > 90) {
     const hx = kx / kin;
     const hy = ky / kin;
     if (hx * hx + hy * hy > 9 && canRest(world, s, x + hx * 0.7, y + hy * 0.7)) {
@@ -1536,6 +1630,166 @@ function think(world: World, s: number): void {
   }
   if (rng.next() < 0.25) wanderTarget(world, s, 5);
   else L.act[s] = Act.Rest;
+}
+
+/** Settle down to a technique at a spot. */
+function begin(L: Life, s: number, k: Tech, x: number, y: number): void {
+  L.tx[s] = x;
+  L.ty[s] = y;
+  L.target[s] = -10 - k;
+  L.timer[s] = 0;
+  L.act[s] = Act.Craft;
+}
+
+/** The sea or lake cell with the most growing in it within two steps, or -1. */
+function weedBeside(world: World, i: number): number {
+  const { size, vegetation } = world;
+  let best = -1;
+  for (const j of [i - 1, i + 1, i - size, i + size, i - 2, i + 2, i - 2 * size, i + 2 * size]) if (j >= 0 && j < vegetation.length && isDeep(world, j) && vegetation[j] > 25 && (best < 0 || vegetation[j] > vegetation[best])) best = j;
+  return best;
+}
+
+/** Turn to a learned way of getting food, or, now and then, stumble on one. */
+function livelihood(world: World, s: number, i: number, ef: number, patch: number): boolean {
+  const L = world.life;
+  const { rng } = world;
+  const x = L.x[s];
+  const y = L.y[s];
+  const land = !isDeep(world, i);
+  const roots = land && world.soil[i] > 70 && world.stat.water[i] === Water.Land;
+  const shore = land && world.stat.waterDist[i] !== 255 && weedBeside(world, i) >= 0;
+  const tree = patch >= 0 && world.vegetation[patch] > 118 && L.reach[s] < 0.7;
+  if (tree && tries(world, s, Tech.Bark)) return begin(L, s, Tech.Bark, (patch % world.size) + 0.5, ((patch / world.size) | 0) + 0.5), true;
+  if (shore && tries(world, s, Tech.Shore)) return begin(L, s, Tech.Shore, x, y), true;
+  if (roots && tries(world, s, Tech.Roots)) return begin(L, s, Tech.Roots, x, y), true;
+  // Hunger makes experimenters, the curious and quick far more than the rest.
+  if (rng.next() < 1.4e-5 * (0.2 + (1.6 * L.curious[s]) / 255) * (0.5 + L.genome[s * GENES + Gene.Learning] / 255) * (ef < 0.35 ? 2 : 1)) {
+    if (tree && rng.next() < 0.5) discover(world, s, Tech.Bark);
+    else if (shore) discover(world, s, Tech.Shore);
+    else if (roots) discover(world, s, Tech.Roots);
+  }
+  return false;
+}
+
+/** Set out on a long journey: to the best place it remembers that is not here, or, for the bold, into the unknown. */
+function setOut(world: World, s: number, climate: boolean): boolean {
+  const L = world.life;
+  const { rng, size, stat, cache } = world;
+  const x = L.x[s];
+  const y = L.y[s];
+  const opt = -5 + 40 * (L.genome[s * GENES + Gene.Thermal] / 255);
+  let bx = -1;
+  let by = -1;
+  let most = 30;
+  for (let k = s * PLACES; k < (s + 1) * PLACES; k++) {
+    if (!L.goodV[k] || (L.goodX[k] - x) ** 2 + (L.goodY[k] - y) ** 2 < 900) continue;
+    const off = Math.abs(stat.baseTemp[L.goodY[k] * size + L.goodX[k]] + cache.tOffset - opt);
+    const v = L.goodV[k] - dread(L, s, L.goodX[k], L.goodY[k]) - (climate ? off * 12 : off * 3);
+    if (v > most && canRest(world, s, L.goodX[k], L.goodY[k])) most = v, bx = L.goodX[k], by = L.goodY[k];
+  }
+  if (bx < 0) {
+    if (rng.next() > (L.bold[s] / 255) * (0.3 + (0.7 * L.curious[s]) / 255)) return false;
+    for (let k = 0; k < 6 && bx < 0; k++) {
+      const a = rng.next() * TAU;
+      const d = rng.range(35, 110) * (L.lift[s] >= CAN_FLY ? 2 : 1);
+      const tx = x + Math.cos(a) * d;
+      const ty = y + Math.sin(a) * d;
+      if (!canRest(world, s, tx, ty) || dread(L, s, tx, ty) > 60) continue;
+      if (climate && Math.abs(stat.baseTemp[(ty | 0) * size + (tx | 0)] + cache.tOffset - opt) > 9) continue;
+      bx = tx;
+      by = ty;
+    }
+    if (bx < 0) return false;
+  }
+  L.tx[s] = bx;
+  L.ty[s] = by;
+  L.timer[s] = 0;
+  L.act[s] = Act.Trek;
+  return true;
+}
+
+/** Make for deep water or the thickest cover on the far side from danger. */
+function toRefuge(world: World, s: number, dx: number, dy: number): boolean {
+  const L = world.life;
+  const { size } = world;
+  let best = 105;
+  let bx = -1;
+  let by = -1;
+  for (let k = 0; k < 8; k++) {
+    if (DIRX[k] * dx + DIRY[k] * dy > 0.35) continue;
+    for (const d of [4, 9]) {
+      const tx = L.x[s] + DIRX[k] * d;
+      const ty = L.y[s] + DIRY[k] * d;
+      if (!canRest(world, s, tx, ty)) continue;
+      const j = (ty | 0) * size + (tx | 0);
+      const v = isDeep(world, j) ? 235 : world.vegetation[j];
+      if (v > best) best = v, bx = tx, by = ty;
+    }
+  }
+  if (bx < 0) return false;
+  L.tx[s] = bx;
+  L.ty[s] = by;
+  L.act[s] = Act.Flee;
+  L.timer[s] = 1; // it is using what it knows
+  return true;
+}
+
+function challenge(world: World, s: number, t: number): void {
+  const L = world.life;
+  L.target[s] = t;
+  L.targetId[s] = L.id[t];
+  L.timer[s] = 0;
+  L.act[s] = Act.Fight;
+}
+
+/** How a contest between two of a kind goes: size, standing, condition, horns, nerve and luck. */
+function might(world: World, s: number): number {
+  const L = world.life;
+  return L.mass[s] * (0.5 + L.rank[s] / 200) * (0.5 + L.health[s] / 200) * (1 + (0.5 * L.genome[s * GENES + Gene.Horn]) / 255) * (0.8 + (0.4 * L.bold[s]) / 255) * (0.55 + 0.9 * world.rng.next());
+}
+function settleFight(world: World, a: number, b: number): void {
+  const L = world.life;
+  const [w, l] = might(world, a) >= might(world, b) ? [a, b] : [b, a];
+  world.watch.society.fights++;
+  L.health[l] -= 3 + 9 * world.rng.next() * (1 + L.genome[w * GENES + Gene.Horn] / 255);
+  L.health[w] -= 2 * world.rng.next();
+  L.energy[a] *= 0.985;
+  L.energy[b] *= 0.985;
+  shift(L.rank, w, 12);
+  shift(L.rank, l, -12);
+  shift(L.bold, w, 3);
+  shift(L.temper, w, 2);
+  shift(L.bold, l, -5);
+  bond(world, w, l, -14);
+  bond(world, l, w, -26);
+  if (world.rng.next() < 0.25) note(world, w, LifeNote.Won, L.id[l]);
+  if (world.rng.next() < 0.25) note(world, l, LifeNote.Lost, L.id[w]);
+  // The loser gives ground, and if it was fighting for its home, it has lost that too.
+  if (L.homeX[l] !== 0 && (L.x[l] - L.homeX[l]) ** 2 + (L.y[l] - L.homeY[l]) ** 2 < 500) L.homeX[l] = L.homeY[l] = 0;
+  const dx = L.x[l] - L.x[w] || 0.1;
+  const dy = L.y[l] - L.y[w] || 0.1;
+  const d = Math.hypot(dx, dy);
+  const [tx, ty] = [L.x[l] + (dx / d) * 9, L.y[l] + (dy / d) * 9];
+  if (canRest(world, l, tx, ty)) {
+    L.tx[l] = tx;
+    L.ty[l] = ty;
+    L.act[l] = Act.Flee;
+    L.timer[l] = 0;
+  } else L.act[l] = Act.Idle;
+  L.act[w] = Act.Idle;
+}
+
+/** Fall sick with a strain, caught from `from` (-1: from nobody), if it takes to this blood at all. */
+export function infect(world: World, s: number, strain: number, from = -1): boolean {
+  const L = world.life;
+  const spell = world.spells.find((p) => p.kind === 'plague' && (p.id % 255) + 1 === strain);
+  if (!spell?.host || L.strain[s] === strain || L.ill[s]) return false;
+  if (geneticDistance(L.genome, s * GENES, spell.host, 0) > 9 + 7 * spell.power) return false;
+  L.ill[s] = 90 + world.rng.int(120);
+  L.strain[s] = strain;
+  note(world, s, LifeNote.Sick, strain);
+  if (from >= 0) spell.species ??= L.species[from];
+  return true;
 }
 
 /** Water taken in per tick of drinking here: freely at fresh water, a little from dew where there is none, and salt water only by true sea animals. */
@@ -1589,6 +1843,8 @@ export function lifeStep(world: World): void {
   }
   if (tick % 48 === 0) refreshMaps(world, false);
 
+  if (L.mindless) awaken(world);
+  const hourly = tick % 6 === 0;
   const count = L.count;
   for (let s = 0; s < count; s++) {
     if (L.id[s] === 0) continue;
@@ -1641,6 +1897,20 @@ export function lifeStep(world: World): void {
         if (cause < 0) cause = Death.Exposure;
       }
     }
+    if (L.ill[s] !== 0) {
+      L.energy[s] -= burn * 0.35;
+      if (hourly) {
+        const spell = world.spells.find((p) => p.kind === 'plague' && (p.id % 255) + 1 === L.strain[s]);
+        if (rng.next() < 0.0035 * (0.4 + 1.6 * (spell?.power ?? 0.3)) * (L.health[s] < 60 ? 2 : 1) * (L.energy[s] < emax * 0.3 ? 2 : 1)) {
+          hp = 0;
+          cause = Death.Disease;
+          if (spell) spell.killed++;
+        } else if (--L.ill[s] === 0) {
+          note(world, s, LifeNote.Recovered, L.strain[s]);
+          shift(L.bold, s, 4);
+        }
+      }
+    }
     if (L.parasites[s] > 200) {
       hp -= 0.05;
       if (cause < 0) cause = Death.Disease;
@@ -1665,17 +1935,154 @@ export function lifeStep(world: World): void {
       if (L.health[s] > 80 && L.energy[s] > emax * 0.7) L.parasites[s] = p > 3 ? p - 3 : 0; // a well-fed body fights them off
       else if (p < 255 && rng.next() < 0.4) L.parasites[s] = p + 1;
     }
+    if (L.age[s] === L.maturity[s]) note(world, s, LifeNote.Grown);
+    if (cause === Death.Starvation && rng.next() < 0.004) {
+      note(world, s, LifeNote.Starving);
+      L.goodV.fill(0, s * PLACES, s * PLACES + PLACES); // this country has failed it
+    }
     if ((L.age[s] + s) % TICKS_PER_DAY === 0 && L.wary[s] > 0) L.wary[s] = L.wary[s] > 4 ? L.wary[s] - 4 : 0; // fear fades
 
     // ---- Mind ----
-    if ((tick + s) % 3 === 0 || L.act[s] === Act.Idle) think(world, s);
+    // Attention goes where it is needed: those in danger or in pursuit look about every other tick, those feeding or resting less often.
+    const busy = L.act[s];
+    const every = busy === Act.Flee || busy === Act.Hunt || busy === Act.Mob || busy === Act.Stalk ? 2 : busy === Act.Rest || busy === Act.Bond ? 6 : busy === Act.Graze || busy === Act.Craft ? 4 : 3;
+    if (busy === Act.Idle || (tick + s) % every === 0) think(world, s);
 
     // ---- Action ----
     const pace = L.speed[s] * 0.45;
     switch (L.act[s]) {
       case Act.Flee: {
         const r = moveToward(world, s, L.tx[s], L.ty[s], L.speed[s] * (1 + 0.35 * L.glide[s])); // leaps and glides
-        if (r !== 0) L.act[s] = Act.Idle;
+        if (r !== 0) {
+          // It got away: what it did is worth doing again.
+          if (r === 1 && L.wary[s] > 0) {
+            if (L.timer[s] === 1) reinforce(world, s, Tech.Refuge, true);
+            else if (rng.next() < 0.0006 * (0.3 + L.curious[s] / 255)) discover(world, s, Tech.Refuge);
+          }
+          L.timer[s] = 0;
+          L.act[s] = Act.Idle;
+        }
+        break;
+      }
+      case Act.Trek: {
+        const r = moveToward(world, s, L.tx[s], L.ty[s], pace * 1.35);
+        if (r === 0 && ++L.timer[s] < 900 && L.water[s] > 18) break;
+        L.act[s] = Act.Idle;
+        world.watch.society.treks++;
+        if (r === 1) {
+          const v = world.vegetation[(L.y[s] | 0) * size + (L.x[s] | 0)];
+          const good = L.meatEff[s] > 0.42 ? cache.preyMap[((L.y[s] | 0) >> 4) * cache.blocks + ((L.x[s] | 0) >> 4)] > 1 : v > 60;
+          if (good) {
+            favour(L, s, L.x[s], L.y[s], 60);
+            shift(L.bold, s, 4);
+            shift(L.curious, s, 3);
+          } else {
+            forget(L, s, L.x[s], L.y[s]);
+            shift(L.curious, s, -3);
+          }
+          if (L.timer[s] > 60) note(world, s, LifeNote.Trek, L.timer[s]);
+        } else forget(L, s, L.tx[s], L.ty[s]);
+        L.timer[s] = 0;
+        break;
+      }
+      case Act.Bond: {
+        const t = L.target[s];
+        if (t < 0 || L.id[t] !== L.targetId[s] || ++L.timer[s] > 14) {
+          L.act[s] = Act.Idle;
+          break;
+        }
+        const dx = L.x[t] - L.x[s];
+        const dy = L.y[t] - L.y[s];
+        if (dx * dx + dy * dy > 2.2) {
+          if (moveToward(world, s, L.x[t], L.y[t], pace) === -1) L.act[s] = Act.Idle;
+        } else if (L.timer[s] % 5 === 0) {
+          bond(world, s, t, 3);
+          if (L.health[s] < 100) L.health[s] += 0.1;
+          if (L.parasites[t] > 2) L.parasites[t] -= 2; // grooming
+          // Play and company are also school.
+          if (L.forage[s] < L.forage[t]) L.forage[s]++;
+          if (L.hunt[s] < L.hunt[t]) L.hunt[s]++;
+        }
+        break;
+      }
+      case Act.Fight: {
+        const t = L.target[s];
+        if (t < 0 || L.id[t] !== L.targetId[s] || ++L.timer[s] > 26) {
+          L.act[s] = Act.Idle;
+          break;
+        }
+        const dx = L.x[t] - L.x[s];
+        const dy = L.y[t] - L.y[s];
+        if (dx * dx + dy * dy > 1.4) {
+          if (moveToward(world, s, L.x[t], L.y[t], pace * 1.5) === -1) L.act[s] = Act.Idle;
+        } else if (L.act[t] !== Act.Fight) {
+          // The other stands or yields.
+          if (rng.next() < 0.25 + 0.5 * (L.bold[t] / 255) && L.act[t] !== Act.Flee) {
+            L.target[t] = s;
+            L.targetId[t] = L.id[s];
+            L.timer[t] = 0;
+            L.act[t] = Act.Fight;
+          } else {
+            shift(L.rank, s, 3);
+            shift(L.rank, t, -3);
+            bond(world, t, s, -6);
+            L.act[s] = Act.Idle;
+          }
+        } else if (L.timer[s] > 8) settleFight(world, s, t);
+        break;
+      }
+      case Act.Mob: {
+        const t = L.target[s];
+        if (t < 0 || L.id[t] !== L.targetId[s] || ++L.timer[s] > 20) {
+          L.act[s] = Act.Idle;
+          break;
+        }
+        const dx = L.x[t] - L.x[s];
+        const dy = L.y[t] - L.y[s];
+        const d2 = dx * dx + dy * dy;
+        if (d2 > 200) {
+          reinforce(world, s, Tech.Mob, true);
+          L.act[s] = Act.Idle;
+        } else if (d2 > 1.5) {
+          if (moveToward(world, s, L.x[t], L.y[t], L.speed[s] * 0.9) === -1) L.act[s] = Act.Idle;
+        } else {
+          const n = allies(world, s, Act.Mob);
+          if (rng.next() < Math.min(0.8, 0.12 * (n + 1) * skill(L, s, Tech.Mob) * (0.5 + L.mass[s] / L.mass[t]))) {
+            // Driven off, and it will think twice about this place.
+            L.health[t] -= 4 + 8 * rng.next();
+            fear(L, t, L.x[t], L.y[t], 70);
+            shift(L.bold, t, -6);
+            L.rest[t] = 60;
+            L.act[t] = Act.Idle;
+            reinforce(world, s, Tech.Mob, true);
+            shift(L.bold, s, 4);
+          } else {
+            L.health[s] -= 5 * rng.next();
+            reinforce(world, s, Tech.Mob, false);
+          }
+          L.act[s] = Act.Idle;
+        }
+        break;
+      }
+      case Act.Stalk: {
+        const t = L.target[s];
+        if (t < 0 || L.id[t] !== L.targetId[s] || ++L.timer[s] > 40) {
+          reinforce(world, s, Tech.Ambush, false);
+          L.act[s] = Act.Idle;
+          L.rest[s] = 5;
+          break;
+        }
+        const d2 = (L.x[t] - L.x[s]) ** 2 + (L.y[t] - L.y[s]) ** 2;
+        if (d2 > 160) L.act[s] = Act.Idle;
+        else if (d2 < 7) {
+          L.timer[s] = 0;
+          L.doing[s] = SPRUNG;
+          L.act[s] = Act.Hunt;
+        }
+        break;
+      }
+      case Act.Craft: {
+        craft(world, s, pace);
         break;
       }
       case Act.Graze: {
@@ -1707,7 +2114,27 @@ export function lifeStep(world: World): void {
           // Fresh greens carry water.
           const drunk = L.water[s] + bite * 0.5 * (world.moisture[j] / 255);
           L.water[s] = drunk > 100 ? 100 : drunk;
-          if (!isDeep(world, j)) L.seeds[s] = 40;
+          if (!isDeep(world, j)) {
+            L.seeds[s] = 40;
+            // Small feeders and flyers dust themselves with pollen and carry it from plant to plant.
+            if (L.mass[s] < 0.7 || L.lift[s] >= CAN_FLY) {
+              const b = ((L.y[s] | 0) >> 4) * cache.blocks + ((L.x[s] | 0) >> 4);
+              if (cache.pollen[b] < 1) cache.pollen[b] += 0.0015;
+            }
+            // Plenty: one that knows how puts some by.
+            if (L.energy[s] > emax * 0.88 && v > 70) {
+              if (L.know[s * TECHS + Tech.Cache] && L.hoard[s] < 250) {
+                if (L.hoard[s] === 0) {
+                  L.hoardX[s] = L.x[s] | 0;
+                  L.hoardY[s] = L.y[s] | 0;
+                }
+                if ((L.hoardX[s] - L.x[s]) ** 2 + (L.hoardY[s] - L.y[s]) ** 2 < 100) {
+                  L.hoard[s] += 1 + Math.round(skill(L, s, Tech.Cache));
+                  world.vegetation[j] = Math.max(0, world.vegetation[j] - 1);
+                }
+              } else if (rng.next() < 1.2e-7 * (L.curious[s] / 40)) discover(world, s, Tech.Cache);
+            }
+          }
         }
         break;
       }
@@ -1760,9 +2187,14 @@ export function lifeStep(world: World): void {
         const fang = g[o + Gene.Venom] / 255; // a venomous bite makes up for size
         const horned = L.genome[t * GENES + Gene.Horn] / 255;
         const toxic = L.genome[t * GENES + Gene.Venom] / 255;
-        let p = 0.25 + 0.35 * ((L.mass[s] * (1 + 0.6 * fang)) / L.mass[t] - 0.6);
+        // Others of the hunt close in beside it.
+        const sprung = L.doing[s] === SPRUNG;
+        L.doing[s] = 0;
+        const pack = L.know[s * TECHS + Tech.Pack] ? Math.min(4, allies(world, s, Act.Hunt)) : 0;
+        let p = 0.25 + 0.35 * ((L.mass[s] * (1 + 0.6 * fang) * (1 + 0.3 * pack * skill(L, s, Tech.Pack))) / L.mass[t] - 0.6);
         p = p < 0.08 ? 0.08 : p > 0.75 ? 0.75 : p;
-        p *= 1 - 0.6 * (world.vegetation[ti] / 255);
+        p *= sprung ? 1.15 + 0.35 * skill(L, s, Tech.Ambush) : 1 - 0.6 * (world.vegetation[ti] / 255);
+        p *= 0.75 + 0.5 * contrast(world, t, ti, stat.baseTemp[ti] + tSeason < -2);
         // Hunters mostly take the young, the old, the weak and the sick; a fit adult usually gets away.
         if (L.age[t] < L.maturity[t]) p *= 1.2;
         else if (L.health[t] < 60 || L.energy[t] < L.emax[t] * 0.3 || L.parasites[t] > 120) p *= 1.5;
@@ -1780,6 +2212,10 @@ export function lifeStep(world: World): void {
         if (isDeep(world, ti)) p *= Math.max(0.3, Math.min(1.4, 1 + L.swim[s] - L.swim[t]));
         const learnH = g[o + Gene.Learning] / 255;
         const success = rng.next() < p;
+        if (sprung) reinforce(world, s, Tech.Ambush, success);
+        if (pack) reinforce(world, s, Tech.Pack, success);
+        if (success && !sprung && world.vegetation[ti] > 90 && rng.next() < 0.004 * (L.curious[s] / 128)) discover(world, s, Tech.Ambush);
+        if (rng.next() < 0.006 * (L.curious[s] / 128) && !pack && allies(world, s, Act.Hunt) > 0) discover(world, s, Tech.Pack);
         const gain = Math.floor((success ? 7 : 2.5) * learnH + rng.next());
         L.hunt[s] = L.hunt[s] + gain > 255 ? 255 : L.hunt[s] + gain;
         if (success) {
@@ -1790,6 +2226,10 @@ export function lifeStep(world: World): void {
           const left = Math.round((carcass - eaten) / CARRION_ENERGY);
           if (left > 0) leaveCarrion(world, ti, left);
           world.census.kills++;
+          tallyKill(world, L.species[s], L.species[t]);
+          favour(L, s, L.x[s], L.y[s], 20);
+          if (rng.next() < 0.1) note(world, s, LifeNote.Kill, L.species[t]);
+          else shift(L.bold, s, 1);
           L.prefer[s] = toxic > 0.35 ? 0 : L.species[t];
           L.health[s] -= 40 * toxic; // a meal it will regret
           kill(world, t, Death.Predation, false);
@@ -1800,6 +2240,10 @@ export function lifeStep(world: World): void {
           // The prey that got away remembers.
           const w = L.wary[t] + 40 + Math.round(90 * (L.genome[t * GENES + Gene.Learning] / 255));
           L.wary[t] = w > 255 ? 255 : w;
+          fear(L, t, L.x[t], L.y[t], 110);
+          shift(L.bold, t, -4);
+          note(world, t, L.health[t] < 70 ? LifeNote.Hurt : LifeNote.Escaped, L.species[s]);
+          if (L.species[s] !== L.species[t] && rng.next() < 0.0012 * (L.bold[t] / 100) && allies(world, t, -1) >= 3) discover(world, t, Tech.Mob);
           L.rest[s] = 25;
         }
         L.act[s] = Act.Idle;
@@ -1868,6 +2312,9 @@ export function lifeStep(world: World): void {
         L.mate.set(L.genome.subarray(t * GENES, t * GENES + GENES), o);
         L.sireId[s] = L.id[t];
         L.sireSp[s] = L.species[t];
+        bond(world, s, t, 30);
+        bond(world, t, s, 20);
+        if (rng.next() < 0.3) note(world, s, LifeNote.Mated, L.id[t]);
         L.cool[t] = 120;
         L.energy[t] -= L.emax[t] * 0.03;
         L.act[s] = Act.Idle;
@@ -1876,6 +2323,11 @@ export function lifeStep(world: World): void {
       case Act.Follow: {
         const m = L.motherSlot[s];
         if (m < 0 || L.id[m] !== L.motherId[s]) {
+          if (L.motherId[s] && L.age[s] < L.maturity[s] * 0.6) {
+            note(world, s, LifeNote.Orphaned, L.motherId[s]);
+            shift(L.bold, s, rng.next() < 0.5 ? -25 : 20); // it breaks some and hardens others
+            shift(L.warmth, s, -15);
+          }
           L.motherId[s] = 0;
           L.act[s] = Act.Idle;
           break;
@@ -1888,6 +2340,12 @@ export function lifeStep(world: World): void {
           // Watching its mother: the young pick up her skills.
           if (L.forage[s] < L.forage[m]) L.forage[s]++;
           if (L.hunt[s] < L.hunt[m]) L.hunt[s]++;
+          if (L.memX[s] === 0) {
+            L.memX[s] = L.memX[m];
+            L.memY[s] = L.memY[m];
+          }
+          if (L.goodV[m * PLACES] > 80 && rng.next() < 0.1) favour(L, s, L.x[m], L.y[m], 15);
+          bond(world, s, m, 4);
         } else if (L.energy[s] < emax * 0.7 && L.energy[m] > L.emax[m] * 0.45) {
           // Nursing: generosity is the mother's Care gene.
           const give = 0.6 * (L.genome[m * GENES + Gene.Care] / 255) * Math.pow(L.mass[m], 0.75);
@@ -1907,6 +2365,88 @@ export function lifeStep(world: World): void {
     }
     if (((tick + s) & 1) === 0 && atEase(L, s)) makeRoom(world, s, L.act[s]);
   }
+}
+
+/** `doing` while an ambush is being sprung. */
+const SPRUNG = 101;
+
+/** How many of its own kind stand close by it, doing the same (act -1: doing anything). */
+function allies(world: World, s: number, act: number): number {
+  const L = world.life;
+  const { cache } = world;
+  const bx = (L.x[s] | 0) >> 2;
+  const by = (L.y[s] | 0) >> 2;
+  let n = 0;
+  for (let yy = Math.max(0, by - 1); yy <= Math.min(cache.nb - 1, by + 1); yy++) {
+    for (let xx = Math.max(0, bx - 1); xx <= Math.min(cache.nb - 1, bx + 1); xx++) {
+      for (let t = cache.head[yy * cache.nb + xx], k = 0; t >= 0 && k < 20; t = L.next[t], k++) {
+        if (t !== s && L.id[t] !== 0 && L.species[t] === L.species[s] && (act < 0 || L.act[t] === act)) n++;
+      }
+    }
+  }
+  return n;
+}
+
+/** A place that did not live up to its memory. */
+function forget(L: Life, s: number, x: number, y: number): void {
+  for (let k = s * PLACES; k < (s + 1) * PLACES; k++) if (L.goodV[k] && (L.goodX[k] - x) ** 2 + (L.goodY[k] - y) ** 2 < 600) L.goodV[k] >>= 1;
+}
+
+/** One tick of working for food by a learned technique. Each takes something from the land. */
+function craft(world: World, s: number, pace: number): void {
+  const L = world.life;
+  const { rng, vegetation, soil } = world;
+  const k = (-10 - L.target[s]) as Tech;
+  const emax = L.emax[s];
+  if (k < 0 || k >= TECHS || ++L.timer[s] > 72 || L.energy[s] >= emax * 0.95) {
+    L.act[s] = Act.Idle;
+    return;
+  }
+  const r = moveToward(world, s, L.tx[s], L.ty[s], pace * 1.2);
+  if (r === 0) return;
+  if (r === -1) {
+    L.act[s] = Act.Idle;
+    return;
+  }
+  const i = (L.y[s] | 0) * world.size + (L.x[s] | 0);
+  const m = Math.pow(L.mass[s], 0.75);
+  const good = skill(L, s, k);
+  let gain = 0;
+  if (k === Tech.Roots) {
+    gain = soil[i] > 40 ? 0.26 * m * (soil[i] / 255) * good * Math.max(0.4, L.plantEff[s]) : 0;
+    if (gain && rng.next() < 0.05) soil[i]--; // the ground is left torn up
+    if (gain && vegetation[i] > 0 && rng.next() < 0.1) vegetation[i]--;
+  } else if (k === Tech.Shore) {
+    const j = weedBeside(world, i);
+    if (j >= 0) {
+      gain = 0.24 * m * good * (vegetation[j] / 215) * Math.max(0.45, L.plantEff[s], L.meatEff[s]);
+      if (rng.next() < 0.3 * m) vegetation[j]--;
+    }
+  } else if (k === Tech.Bark) {
+    if (vegetation[i] > 100) {
+      gain = 0.27 * m * good * L.plantEff[s];
+      if (rng.next() < 0.45 * m) vegetation[i] -= 2; // which kills the tree in the end
+    }
+  } else if (k === Tech.Cache) {
+    const take = Math.min(L.hoard[s], 2);
+    L.hoard[s] -= take;
+    gain = take * 0.6 * m;
+  }
+  L.energy[s] = Math.min(emax, L.energy[s] + gain);
+  const pays = gain > L.basal[s] * 1.05;
+  if (L.timer[s] % 12 === 0) reinforce(world, s, k, pays);
+  if (!pays && (k === Tech.Cache || L.timer[s] > 12)) L.act[s] = Act.Idle;
+}
+
+/** Animals from a world saved before minds: each is given its character, and the ledger opens with them. */
+function awaken(world: World): void {
+  const L = world.life;
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] === 0) continue;
+    newMind(world, s);
+    world.ledger.add(L.id[s], L.motherId[s], L.fatherId[s], L.species[s], Math.max(0, world.tick - L.age[s]));
+  }
+  L.mindless = false;
 }
 
 /** Standing, resting, drinking, feeding where it has arrived, or waiting beside its mother. */
@@ -1934,6 +2474,8 @@ export function lifeDaily(world: World): void {
   }
   refreshMaps(world, true);
   if (!world.lifeSeeded) return;
+  for (let b = 0; b < world.cache.pollen.length; b++) world.cache.pollen[b] *= 0.9;
+  if (!L.mindless) mindsDaily(world);
 
   const pops = new Map<number, number>();
   for (let s = 0; s < L.count; s++) if (L.id[s] !== 0) pops.set(L.species[s], (pops.get(L.species[s]) ?? 0) + 1);
@@ -1988,7 +2530,7 @@ export function lifeDaily(world: World): void {
       world.events.push({
         tick: world.tick,
         type: ratio >= 2 ? 'population_boom' : 'population_decline',
-        significance: ratio >= 2 ? (pop > 3000 ? 3 : 1) : sp.markPop > 1500 ? 3 : 1,
+        significance: 1, // the observatory tells the ones that matter, with their causes
         title: ratio >= 2 ? `The ${sp.name} have doubled to ${pop.toLocaleString('en')}` : `The ${sp.name} have fallen to ${pop.toLocaleString('en')}`,
         detail: { species: sp.id, from: sp.markPop, to: pop, centre: regionName(world, Math.min(world.size - 1, x), Math.min(world.size - 1, y)) },
         refKind: 'species',

@@ -10,9 +10,11 @@
 import { Rng } from './core.ts';
 import { generateStaticWorld, type StaticWorld } from './worldgen.ts';
 import { SNAPSHOT_SCHEMA, rebuildDerived, type Fire, type Storm, type World } from './world.ts';
-import { LIFE_FIELDS, Life, type SpeciesInfo } from './organisms.ts';
+import { LIFE_FIELDS, LIFE_LOG_FIELDS, Life, type SpeciesInfo } from './organisms.ts';
 import { newCensus, newLifeCache, refreshMaps } from './life.ts';
 import { newClimate, type Climate, type Legend, type Scar, type Spell } from './upheaval.ts';
+import { Ledger } from './annals.ts';
+import { newWatch, type Watch } from './observatory.ts';
 import type { Geology } from './geology.ts';
 import { newVolcano, type VolcanoState } from './volcano.ts';
 
@@ -40,12 +42,15 @@ interface Header {
   climate?: Climate;
   scars?: Scar[];
   legend?: Legend | null;
+  // Added in schema 7.
+  watch?: Watch;
   sections: { name: string; bytes: number }[];
 }
 
 const MAGIC = [0x47, 0x4e, 0x53, 0x31]; // "GNS1"
 
-export function encodeSnapshot(world: World): Uint8Array {
+/** `annals: false` leaves out every animal's life record and the family ledger, for viewers that load those apart (see encodeAnnals). */
+export function encodeSnapshot(world: World, { annals = true } = {}): Uint8Array {
   const burn = new Uint32Array(world.burnCells.length * 2);
   for (let i = 0; i < world.burnCells.length; i++) {
     burn[i * 2] = world.burnCells[i];
@@ -67,11 +72,13 @@ export function encodeSnapshot(world: World): Uint8Array {
     ...LIFE_FIELDS.map((f): [string, Uint8Array] => [`life.${f}`, world.life.fieldBytes(f)]),
     // State that looks derived but is only refreshed periodically, so it must be saved for a
     // resumed world to behave exactly like one that never stopped.
+    ...(annals ? annalSections(world) : []),
     ['life.free', bytesOf(Int32Array.from(world.life.free))],
     ['cache.food', bytesOf(world.cache.foodMap)],
     ['cache.low', bytesOf(world.cache.lowFoodMap)],
     ['cache.prey', bytesOf(world.cache.preyMap)],
     ['cache.sea', bytesOf(world.cache.seaMap)],
+    ['cache.pollen', bytesOf(world.cache.pollen)],
     ...[...world.cache.maleMap].sort((a, b) => a[0] - b[0]).map(([id, m]): [string, Uint8Array] => [`cache.male.${id}`, bytesOf(m)]),
   ];
   const header: Header = {
@@ -94,6 +101,7 @@ export function encodeSnapshot(world: World): Uint8Array {
     climate: world.climate,
     scars: world.scars,
     legend: world.legend ?? null,
+    watch: world.watch,
     sections: sections.map(([name, b]) => ({ name, bytes: b.byteLength })),
   };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -108,6 +116,38 @@ export function encodeSnapshot(world: World): Uint8Array {
     off += b.byteLength;
   }
   return out;
+}
+
+const annalSections = (world: World): [string, Uint8Array][] => [...LIFE_LOG_FIELDS.map((f): [string, Uint8Array] => [`life.${f}`, world.life.fieldBytes(f)]), ['ledger', world.ledger.toBytes()]];
+
+/** Every living animal's life record and the family ledger, on their own: loaded beside a snapshot made without them. */
+export function encodeAnnals(world: World): Uint8Array {
+  const parts = annalSections(world);
+  const head = new TextEncoder().encode(JSON.stringify({ tick: world.tick, count: world.life.count, sections: parts.map(([name, b]) => ({ name, bytes: b.byteLength })) }));
+  const out = new Uint8Array(4 + head.length + parts.reduce((a, [, b]) => a + b.byteLength, 0));
+  new DataView(out.buffer).setUint32(0, head.length, true);
+  out.set(head, 4);
+  let off = 4 + head.length;
+  for (const [, b] of parts) {
+    out.set(b, off);
+    off += b.byteLength;
+  }
+  return out;
+}
+
+/** Put a file made by `encodeAnnals` back into the world it belongs to. False if it is from another moment. */
+export function attachAnnals(world: World, bytes: Uint8Array): boolean {
+  const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+  const head = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + len))) as { tick: number; count: number; sections: { name: string; bytes: number }[] };
+  if (head.tick !== world.tick || head.count !== world.life.count) return false;
+  let off = 4 + len;
+  for (const s of head.sections) {
+    const part = bytes.slice(off, off + s.bytes);
+    off += s.bytes;
+    if (s.name === 'ledger') world.ledger = Ledger.fromBytes(part);
+    else new Uint8Array((world.life as unknown as Record<string, Uint8Array>)[s.name.slice(5)].buffer).set(part);
+  }
+  return true;
 }
 
 function bytesOf(a: Int32Array | Float32Array | Uint16Array): Uint8Array {
@@ -170,6 +210,8 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     climate: header.climate ?? newClimate(),
     scars: header.scars ?? [],
     legend: header.legend ?? null,
+    ledger: Ledger.fromBytes(sec.get('ledger')),
+    watch: header.watch ?? newWatch(),
     nextId: header.nextId,
     heightDelta: new Map(),
     events: [],
@@ -205,6 +247,8 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     // Absent before sea plants existed: it fills at the next day's refresh.
     const sea = aligned('cache.sea');
     if (sea) world.cache.seaMap.set(new Float32Array(sea));
+    const pollen = aligned('cache.pollen');
+    if (pollen) world.cache.pollen.set(new Float32Array(pollen));
     for (const [name] of sec) {
       if (!name.startsWith('cache.male.')) continue;
       world.cache.maleMap.set(Number(name.slice(11)), new Uint16Array(aligned(name)!));

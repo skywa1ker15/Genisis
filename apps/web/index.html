@@ -23,6 +23,13 @@
         <div id="world-sub" class="world-sub"></div>
       </div>
       <button id="play-btn" class="icon-btn" hidden title="Pause or play the recording" aria-label="Pause or play the recording">❚❚</button>
+      <select id="speed" class="speed" hidden title="How fast the recording plays" aria-label="Speed of the recording">
+        <option value="0.25">¼×</option>
+        <option value="0.5">½×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="4">4×</option>
+      </select>
       <button id="menu-btn" class="icon-btn" hidden aria-expanded="false" aria-controls="page-menu" title="Evolution, history, pictures, chronicle" aria-label="More about the island">☰</button>
       <button id="daylight-btn" class="icon-btn" aria-pressed="false" title="Daylight view" aria-label="Toggle daylight view">☀</button>
       <div id="now" class="now" hidden role="group" aria-label="Happening now"></div>
@@ -36,6 +43,24 @@
     </nav>
 
     <div id="banner" class="banner" hidden></div>
+
+    <div id="map-tools" class="map-tools" hidden role="group" aria-label="Map">
+      <button id="layers-btn" class="icon-btn" type="button" aria-pressed="false" title="Map layers" aria-label="Map layers">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5z" /><path d="m2.5 12 9.5 5 9.5-5" /><path d="m2.5 16 9.5 5 9.5-5" /></svg>
+      </button>
+      <button id="above-btn" class="icon-btn" type="button" title="Whole island from above" aria-label="Whole island from above">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" /><path d="M8.5 13.5c0-3 2-5 4-5s4 1.5 3.5 4-2 3.5-4 3-3.5-.5-3.5-2z" /></svg>
+      </button>
+    </div>
+
+    <aside id="layers" class="layers" hidden aria-label="Map layers"></aside>
+
+    <aside id="dossier" class="dossier" hidden aria-label="One animal"></aside>
+
+    <div id="observe" class="observe" hidden role="group" aria-label="Observing one animal">
+      <div><b id="observe-name"></b><span id="observe-act" aria-live="polite"></span></div>
+      <button id="observe-exit" class="btn ghost" type="button">Exit</button>
+    </div>
 
     <aside id="cell" class="cell" hidden aria-live="polite"></aside>
 

@@ -18,7 +18,16 @@ export const EVENT_ICONS: Record<string, string> = {
   speciation: '🧬', evolution: '🧬', hybrid: '⨯', extinction: '✝', adaptation: '🐾', eruption: '🌋', volcano_rumble: '〰', new_era: '✦', genesis: '✦', life_begins: '🌱', wildfire: '🔥', storm: '⛈',
   drought_start: '☀', drought_end: '🌧', population_boom: '▲', population_decline: '▼', new_year: '◎', census: '#', season: '◐', recovery: '🌱', land_growth: '⛰', islet: '🏝', land_bridge: '🌉',
   hurricane: '🌀', blizzard: '❄️', heatwave: '🌡️', deluge: '☔', thunder: '⚡', plague: '☣️', blight: '🥀', bloom: '🌸', meteor: '☄️', earthquake: '💥', tsunami: '🌊', climate_shift: '🌍', strangers: '🛶', novelty: '✨', freak: '🐣', swarm: '🦗', redtide: '🩸', radiance: '🌌', frenzy: '😡', exodus: '🐾', legend: '⭐', unrest: '⚠️', fissure: '🌋', new_land: '🏔️',
+  discovery: '💡', tradition: '📜', lost_craft: '🕯️', collapse: '📉', explosion: '📈', migration: '🧭', invasion: '🚩', local_extinction: '🍂', food_web: '🕸️', habitat: '🏞️', war: '⚔️',
 };
+/** Rare enough to be worth a mark on a chart of many years. */
+export const LANDMARK_EVENTS = ['adaptation', 'islet', 'land_bridge', 'discovery', 'lost_craft', 'war', 'food_web'];
+/** On a narrow screen the page navigation scrolls sideways: bring the current page into view. */
+export function showCurrentPage(): void {
+  const nav = document.querySelector<HTMLElement>('.page-nav');
+  const on = nav?.querySelector<HTMLElement>('a.on');
+  if (nav && on) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
+}
 
 // ------------------------------------------------------------------- eras ---
 /**

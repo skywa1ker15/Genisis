@@ -13,7 +13,7 @@ import './pages.css';
 import './history.css';
 import { DAYS_PER_YEAR, GENE_NAMES, Gene, dayLabel, type DayRecord, type DaySpecies } from '@genesis/engine';
 import { HUES, OTHER, el, hideTip, timeChart, type Chart, type ChartSpec, type Kid, type Series } from './charts.ts';
-import { DATA, EVENT_ICONS as ICONS, PLAN_GENES, eraNames, getJson, islandLabel, islands, mapShift, planGenes } from './records.ts';
+import { DATA, EVENT_ICONS as ICONS, LANDMARK_EVENTS, PLAN_GENES, eraNames, getJson, islandLabel, islands, mapShift, planGenes, showCurrentPage } from './records.ts';
 
 // ------------------------------------------------------------------ data ---
 /** A day's record and the era whose map its positions refer to. */
@@ -316,7 +316,7 @@ function viewOverview(main: HTMLElement): void {
     ...r.arose.map((id) => ({ x: r.day, icon: ICONS.speciation, title: `The ${nameOf(id)} arose` })),
     ...(i > 0 && (r.land.eruptions ?? 0) > (rows[i - 1].land.eruptions ?? 0) ? [{ x: r.day, icon: ICONS.eruption, title: 'The volcano erupted' }] : []),
     ...(i > 0 && rows[i - 1].era !== r.era ? [{ x: r.day, icon: ICONS.new_era, title: handoverText(r) }] : []),
-    ...r.events.filter((e) => ['adaptation', 'islet', 'land_bridge'].includes(e.type)).map((e) => ({ x: r.day, icon: ICONS[e.type], title: e.title })),
+    ...r.events.filter((e) => LANDMARK_EVENTS.includes(e.type)).map((e) => ({ x: r.day, icon: ICONS[e.type], title: e.title })),
   ]);
   const bands: [number, number][] = [];
   rows.forEach((r, i) => {
@@ -330,7 +330,7 @@ function viewOverview(main: HTMLElement): void {
   main.append(
     section(
       'Animals',
-      'Each band is one kind of creature. Marks along the top are kinds arising and dying out, new body plans, eruptions and new land. Click any chart to open that day.',
+      'Each band is one kind of creature. Marks along the top are kinds arising and dying out, new body plans, techniques found and lost, wars, eruptions and new land. Click any chart to open that day.',
       el('h3', '', 'Creatures alive, by kind'),
       mk({ kind: 'stack', series: popSeries, fmt: int, pins, focusable: true, height: 280 }),
       el(
@@ -475,7 +475,7 @@ function turningPoints(): HTMLElement {
     for (const id of r.arose) found.push({ icon: ICONS.speciation, title: `The ${nameOf(id)} arose`, r });
     if (i > 0 && (r.land.eruptions ?? 0) > (days[i - 1].land.eruptions ?? 0)) found.push({ icon: ICONS.eruption, title: 'The volcano erupted', r });
     if (i > 0 && days[i - 1].era !== r.era) found.push({ icon: ICONS.new_era, title: handoverText(r), r });
-    for (const e of r.events) if (['adaptation', 'islet', 'land_bridge'].includes(e.type)) found.push({ icon: ICONS[e.type], title: e.title, r });
+    for (const e of r.events) if (LANDMARK_EVENTS.includes(e.type)) found.push({ icon: ICONS[e.type], title: e.title, r });
   });
   // The records first, then the newest events: a long history has more of these than fit.
   const extremes = found.filter((f) => !Object.values(ICONS).includes(f.icon) || ['▲', '▼'].includes(f.icon));
@@ -1025,4 +1025,5 @@ async function start(): Promise<void> {
   document.addEventListener('visibilitychange', () => void check());
 }
 
+showCurrentPage();
 void start();

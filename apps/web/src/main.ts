@@ -11,7 +11,6 @@ import {
   decodeReplay,
   describeCell,
   lavaGlow,
-  describeOrganism,
   dietWord,
   formatWorldDate,
   speciesStats,
@@ -25,22 +24,14 @@ import {
 } from '@genesis/engine';
 import { ApiError, STATIC, api, type EventRow, type Head, type StatRow } from './api.ts';
 import type { Playback } from './creatures.ts';
+import { HABITAT_COLOURS, LayerPanel } from './layers.ts';
 import { coatColour, portraitSvg } from './portrait.ts';
 import { EVENT_ICONS, planGenes } from './records.ts';
+import { Tracker, h, planNote, slotOf, type Child } from './tracker.ts';
 import { Viewer, type Quality } from './viewer.ts';
 
 // ---------------------------------------------------------------- helpers ---
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-type Child = Node | string | null | undefined | false;
-function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'class') el.className = v;
-    else el.setAttribute(k, v);
-  }
-  for (const c of children) if (c) el.append(c);
-  return el;
-}
 const store = {
   get(key: string): string | null {
     try {
@@ -79,7 +70,9 @@ let head: Head | null = null;
 let preview = false;
 let replay: Replay | null = null;
 let playback: Playback | null = null;
-let followSlot = -1;
+let observing = false;
+/** How many times its ordinary pace the recording runs at. */
+let speed = [0.25, 0.5, 2, 4].find((v) => String(v) === store.get('speed')) ?? 1;
 let lifeFocus: number | null = null;
 let memberCursor = 0;
 let activeTab = 'world';
@@ -266,15 +259,28 @@ function showWorld(w: World): void {
   if (!viewer) {
     viewer = new Viewer($<HTMLCanvasElement>('view'), quality);
     viewer.setDaylight(daylight);
+    viewer.setSpeed(speed);
     viewer.onPick = ({ x, y }) => showCell(x, y);
     viewer.onPickOrganism = (slot, live) => showOrganism(slot, live);
     viewer.onPlayback = (p) => {
       playback = p;
+      tracker.tick();
+      renderObserved();
       renderHud();
     };
   }
+  // Whoever was being watched may have died, or moved to another place in memory, by the new checkpoint.
+  const watched = tracker.id;
   viewer.setWorld(w);
+  layers.refresh();
+  const slot = watched ? slotOf(w, watched) : -1;
+  if (slot >= 0) tracker.show(slot, tracker.following);
+  else if (watched) {
+    if (observing) setObserving(false);
+    tracker.close();
+  }
   $('hud').hidden = false;
+  $('map-tools').hidden = false;
   $('tabs').hidden = false;
   renderHud();
   hideGate();
@@ -293,6 +299,7 @@ function renderHud(): void {
   }
   $('play-btn').hidden = !replay;
   $('play-btn').textContent = viewer?.playing ? '❚❚' : '▶';
+  $('speed').hidden = !replay;
   if (world.life.alive) bits.push(`${world.life.alive.toLocaleString()} creatures`);
   if (preview) bits.push('preview');
   else if (head) bits.push(`advanced ${ago(head.lastRunAt ?? head.createdAt)}`);
@@ -313,6 +320,8 @@ interface Happening {
   /** Where to look, and how wide it is; nothing for what is everywhere at once. */
   at?: () => { x: number; y: number };
   reach?: number;
+  /** The animal it is about, if it is about one. */
+  slot?: number;
 }
 
 const SPELLS: Record<Spell['kind'], { name: (s: Spell) => string; fact: string; local: boolean }> = {
@@ -352,7 +361,7 @@ function happenings(w: World, tick: number): Happening[] {
   const star = w.legend;
   if (star) {
     const kind = w.species.find((sp) => sp.id === star.species)?.name;
-    out.push({ key: `l${star.id}`, icon: EVENT_ICONS.legend, name: star.name, fact: `${star.name} of the ${kind}: named as ${star.deed}. Followed until it dies.`, at: () => star, reach: 14 });
+    out.push({ key: `l${star.id}`, icon: EVENT_ICONS.legend, name: star.name, fact: `${star.name} of the ${kind}: named as ${star.deed}. Followed until it dies.`, at: () => star, reach: 14, slot: slotOf(w, star.id) });
   }
   const mood = w.climate.unrest ?? 1;
   if (mood > 1.5) out.push({ key: 'mood', icon: EVENT_ICONS.unrest, name: mood > 2.4 ? 'Age of upheaval' : 'Restless times', fact: `Upheavals of every kind are about ${mood.toFixed(1)} times as likely as usual. Nobody knows how long it lasts.` });
@@ -387,8 +396,12 @@ function renderNow(tick: number): void {
 }
 
 function showHappening(x: Happening): void {
+  if (x.slot !== undefined && world && slotOf(world, world.legend?.id ?? 0) === x.slot) {
+    openTab('world');
+    return showOrganism(x.slot, true, true);
+  }
   openTab('world');
-  followSlot = -1;
+  tracker.close();
   viewer?.clearMarker();
   const at = x.at?.();
   if (at) viewer?.focus(at.x, at.y, true, x.reach);
@@ -405,6 +418,8 @@ function showHappening(x: Happening): void {
 
 /** The one card at the bottom of the view; whatever was there before makes way. */
 function showInCell(...content: Node[]): void {
+  tracker.close(false);
+  layers.fold();
   $('away').hidden = true;
   nowOpen = '';
   $('cell').replaceChildren(...content);
@@ -489,99 +504,100 @@ function showCell(x: number, y: number): void {
   );
 }
 
-function meter(label: string, value: number, colour: string): HTMLElement {
-  const fill = h('b', {});
-  fill.style.width = `${Math.max(0, Math.min(100, value))}%`;
-  fill.style.background = colour;
-  return h('div', { class: 'meter' }, h('span', {}, label), h('i', {}, fill), h('em', {}, `${Math.round(value)}%`));
-}
-
-/** The individual creature that was tapped. Figures are its state in the live world (the end of the recording). */
-function showOrganism(slot: number, live: boolean): void {
+/** Open the dossier of the creature that was tapped. */
+function showOrganism(slot: number, live: boolean, follow = false): void {
   if (!world) return;
+  if (live && world.life.id[slot]) {
+    clearCards();
+    tracker.show(slot, follow);
+    return;
+  }
   const close = h('button', { class: 'icon-btn', 'aria-label': 'Close' }, '✕');
   close.addEventListener('click', () => {
     $('cell').hidden = true;
-    followSlot = -1;
     viewer?.clearMarker();
   });
-  const info = live ? describeOrganism(world, slot) : null;
-  if (!info) {
-    showInCell(
-      h('div', { class: 'cell-top' }, h('div', {}, h('div', { class: 'cell-title' }, 'A creature that did not survive'), h('div', { class: 'cell-sub' }, 'It died before the end of this recording, so the live world holds no record of it.')), close),
-    );
-    return;
-  }
-  const follow = h('button', { class: `mini${followSlot === slot ? ' on' : ''}` }, followSlot === slot ? 'Following' : 'Follow');
-  follow.addEventListener('click', () => {
-    followSlot = followSlot === slot ? -1 : slot;
-    viewer?.selectOrganism(slot, followSlot === slot);
-    showOrganism(slot, true);
-  });
-  const species = h('button', { class: 'mini' }, `${info.speciesName} ›`);
-  species.addEventListener('click', () => {
-    lifeFocus = info.speciesId;
-    openTab('life');
-  });
-  const state = [info.activity, info.pregnant ? 'carrying young' : '', info.parasites > 25 ? 'parasitised' : ''].filter(Boolean).join(' · ');
-  const parents = info.motherId ? `born to #${info.motherId}${info.fatherId ? ` and #${info.fatherId}` : ''}` : 'a founder';
+  tracker.close();
+  viewer?.selectOrganism(slot, false);
   showInCell(
-    h(
-      'div',
-      { class: 'cell-top' },
-      h('span', { class: 'species-pic' }, portraitSvg(info.genes)),
-      h(
-        'div',
-        { class: 'cell-text' },
-        h('div', { class: 'cell-title' }, `${info.speciesName} #${info.id}`),
-        h('div', { class: 'cell-sub' }, `${info.sex}, ${info.adult ? 'adult' : 'young'} · ${info.ageDays} of about ${info.lifespanDays} days · generation ${info.generation}, ${parents}`),
-        h('div', { class: 'cell-sub' }, `Now: ${state.toLowerCase()}`),
-      ),
-      close,
-    ),
-    h('div', { class: 'meters' }, meter('Energy', info.energy, '#e8b45a'), meter('Water', info.water, '#5aa2cc'), meter('Health', info.health, '#6fcf8e')),
-    h(
-      'div',
-      { class: 'meters' },
-      meter('Foraging skill', info.forageSkill, '#9fd36a'),
-      info.genes[Gene.Diet] > 90 && meter('Hunting skill', info.huntSkill, '#e07a5f'),
-      meter('Wariness', info.wariness, '#b59be0'),
-    ),
-    h(
-      'div',
-      { class: 'cell-sub' },
-      [
-        info.hybrid ? 'a hybrid of two kinds' : '',
-        info.remembersWater ? 'remembers where to find water' : '',
-        info.genes[Gene.Armor] > 110 ? 'armoured' : '',
-        info.genes[Gene.Crest] > 150 ? 'tall-crested' : '',
-        info.genes[Gene.Tail] > 170 ? 'long-tailed' : '',
-        planNote(info.genes).replace('Body: ', 'has '),
-      ]
-        .filter(Boolean)
-        .join(' · '),
-    ),
-    h('div', { class: 'cell-actions' }, follow, species),
+    h('div', { class: 'cell-top' }, h('div', {}, h('div', { class: 'cell-title' }, 'A creature that did not survive'), h('div', { class: 'cell-sub' }, 'It died before the end of this recording, so the live world holds no record of it.')), close),
   );
 }
 
-// ------------------------------------------------------------------ life ---
-/** What a genome's fins, wings or neck let it do, in words; empty for a plain walker. */
-function planNote(genes: ArrayLike<number>): string {
-  const step = (g: number, words: [string, string, string]) => {
-    const v = genes[g] ?? 0;
-    return v < 40 ? '' : v < 90 ? words[0] : v < 150 ? words[1] : words[2];
-  };
-  const parts = [
-    step(Gene.Swim, ['feet beginning to web', 'webbed feet and a finned tail', 'the fins and streamlined body of a swimmer']),
-    step(Gene.Wing, ['skin folds along the forelimbs', 'small wings', 'broad wings']),
-    step(Gene.Neck, ['a lengthening neck', 'a long neck', 'a towering neck and long legs']),
-  ].filter(Boolean);
-  if (!parts.length) return '';
-  const text = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
-  return `Body: ${text}`;
+/** Put away whatever else stands at the bottom of the view. */
+function clearCards(): void {
+  $('cell').hidden = true;
+  $('away').hidden = true;
+  layers.fold();
+  if (nowOpen) {
+    nowOpen = '';
+    renderHud();
+  }
 }
 
+const tracker = new Tracker($('dossier'), {
+  world: () => world,
+  act: (slot) => viewer?.actOf(slot) ?? -1,
+  records: async () => (head && world && !preview ? api.loadAnnals(head, world) : false),
+  select: (slot, follow) => viewer?.selectOrganism(slot, follow),
+  visit: (x, y) => viewer?.visit(x, y),
+  marks: (places, ties) => viewer?.showMind(places, ties),
+  openKind: (id) => {
+    lifeFocus = id;
+    openTab('life');
+  },
+  observe: () => setObserving(true),
+  closed: () => viewer?.clearMarker(),
+});
+
+const layers = new LayerPanel(
+  $('layers'),
+  () => world,
+  (choice) => {
+    $('layers-btn').setAttribute('aria-pressed', String(!!choice));
+    return viewer?.setLayer(choice) ?? null;
+  },
+  () => {
+    $('cell').hidden = true;
+    $('away').hidden = true;
+    tracker.close();
+  },
+);
+
+/** Watch one animal with everything else out of the way. The camera goes along; the world takes no notice. */
+function setObserving(on: boolean): void {
+  if (on && tracker.slot < 0) return;
+  observing = on;
+  document.body.classList.toggle('observing', on);
+  $('observe').hidden = !on;
+  viewer?.setQuiet(on);
+  if (on) {
+    tracker.following = true;
+    renderObserved();
+    $('observe-exit').focus({ preventScroll: true });
+  } else if (tracker.slot >= 0) tracker.show(tracker.slot, true);
+  reframe();
+}
+
+function renderObserved(): void {
+  if (!observing) return;
+  const [name, act] = [tracker.name, tracker.activity()];
+  if ($('observe-name').textContent !== name) $('observe-name').textContent = name;
+  if ($('observe-act').textContent !== act) $('observe-act').textContent = act;
+}
+
+/** Centre the view in the part of the screen no panel covers. */
+function reframe(): void {
+  const box = [$('dossier'), $('layers')].find((e) => !e.hidden && !e.classList.contains('folded'));
+  if (!box || observing) return void viewer?.setInset(0, 0);
+  const r = box.getBoundingClientRect();
+  // Beside the world on a wide screen, under it on a phone.
+  if (r.left > innerWidth * 0.3) viewer?.setInset(0, innerWidth - r.left);
+  else if (innerWidth >= 900) viewer?.setInset(0, 0);
+  else viewer?.setInset(Math.min(innerHeight * 0.62, innerHeight - r.top), 0);
+}
+
+// ------------------------------------------------------------------ life ---
 function skillChip(label: string, v: number): HTMLElement {
   const bar = h('i', {});
   bar.style.width = `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
@@ -641,10 +657,8 @@ async function renderLife(body: HTMLElement): Promise<void> {
     show.addEventListener('click', () => {
       const slot = viewer?.findMember(sp.id, memberCursor++) ?? -1;
       if (slot < 0) return;
-      followSlot = slot;
       openTab('world');
-      viewer?.selectOrganism(slot, true);
-      showOrganism(slot, true);
+      showOrganism(slot, true, true);
     });
     const where = h('button', { class: 'mini' }, 'Where they live');
     where.addEventListener('click', () => {
@@ -744,6 +758,31 @@ function wireChrome(): void {
     viewer?.setPaused(viewer.playing);
     renderHud();
   });
+  const pace = $<HTMLSelectElement>('speed');
+  pace.value = String(speed);
+  pace.addEventListener('change', () => {
+    speed = Number(pace.value);
+    store.set('speed', pace.value);
+    viewer?.setSpeed(speed);
+  });
+  $('layers-btn').addEventListener('click', () => {
+    if (activeTab !== 'world') openTab('world');
+    layers.toggle();
+  });
+  $('above-btn').addEventListener('click', () => {
+    if (activeTab !== 'world') openTab('world');
+    tracker.following = false;
+    viewer?.overview();
+  });
+  $('observe-exit').addEventListener('click', () => setObserving(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (observing) setObserving(false);
+    else tracker.close();
+  });
+  const watch = new ResizeObserver(reframe);
+  for (const id of ['dossier', 'layers']) watch.observe($(id));
+  addEventListener('resize', reframe);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void poll();
   });
@@ -789,6 +828,8 @@ function openTab(tab: string): void {
   }
   $('cell').hidden = true;
   $('away').hidden = true;
+  tracker.close();
+  layers.fold();
   nowOpen = '';
   renderHud();
   sheet.hidden = false;
@@ -841,6 +882,12 @@ function eventAction(e: EventRow): (() => void) | null {
   };
 }
 
+/** What brought an event about, as the engine recorded it. */
+function causes(e: EventRow): HTMLElement[] {
+  const list = Array.isArray(e.detail?.causes) ? (e.detail.causes as unknown[]).filter((c): c is string => typeof c === 'string' && c !== '') : [];
+  return list.map((c, k) => h('div', { class: 'event-why' }, k === 0 ? h('b', {}, 'Why: ') : null, c));
+}
+
 function eventRow(e: EventRow): HTMLElement {
   const located = e.x != null && e.y != null;
   const aboutSpecies = e.refKind === 'species' && e.refId != null;
@@ -849,7 +896,7 @@ function eventRow(e: EventRow): HTMLElement {
     { class: 'event' },
     h('span', { class: `sig s${e.significance}` }),
     h('span', { class: 'event-icon', 'aria-hidden': 'true' }, EVENT_ICONS[e.type] ?? '•'),
-    h('div', {}, h('div', { class: 'event-title' }, e.title), h('div', { class: 'event-meta' }, `${formatWorldDate(e.simTick)} · ${fmtReal(e.realTime)}`)),
+    h('div', {}, h('div', { class: 'event-title' }, e.title), ...causes(e), h('div', { class: 'event-meta' }, `${formatWorldDate(e.simTick)} · ${fmtReal(e.realTime)}`)),
     (located || aboutSpecies) && h('span', { class: 'event-go' }, aboutSpecies ? 'Species ›' : 'View ›'),
   );
   const open = eventAction(e);
@@ -906,11 +953,6 @@ async function renderJournal(body: HTMLElement): Promise<void> {
 }
 
 // ----------------------------------------------------------- environment ---
-const BIOME_COLOR: Record<string, string> = {
-  Ocean: '#2a6a9a', Lake: '#4a90bd', River: '#5aa2cc', Beach: '#d8c594', Desert: '#c9ad72', Scrubland: '#9c9a62', Grassland: '#7da44a',
-  Forest: '#2e6a2c', Taiga: '#2f5a44', Rainforest: '#1f7a33', Wetland: '#55784e', Tundra: '#8c8f72', 'Bare rock': '#7c7770', 'Snow and ice': '#e6ecef',
-};
-
 /** How the island has grown since its terrain began to move, and what grows in the shallows. */
 function growthRows(w: World, row: (label: string, value: string, sub?: string) => HTMLElement): HTMLElement[] {
   const out: HTMLElement[] = [];
@@ -959,7 +1001,7 @@ async function renderEnvironment(body: HTMLElement): Promise<void> {
     if (share < 0.0005) continue;
     const fill = h('div', { class: 'bar-fill' });
     fill.style.width = `${Math.max(1.5, share * 100 * 2.2)}%`;
-    fill.style.background = BIOME_COLOR[name] ?? '#888';
+    fill.style.background = HABITAT_COLOURS[name] ?? '#888';
     out.push(h('div', { class: 'bar' }, h('span', {}, name), h('div', { class: 'bar-track' }, fill), h('em', {}, `${(share * 100).toFixed(1)}%`)));
   }
   body.replaceChildren(...(out.filter(Boolean) as Node[]));

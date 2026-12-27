@@ -9,10 +9,12 @@ import { dailyStep, envStep } from './environment.ts';
 import { Life, type SpeciesInfo } from './organisms.ts';
 import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
 import { newClimate, upheavalDaily, upheavalHourly, type Climate, type Legend, type Scar, type Spell } from './upheaval.ts';
+import { Ledger } from './annals.ts';
+import { newWatch, observeDaily, type Watch } from './observatory.ts';
 import { geologyDaily, type Geology } from './geology.ts';
 import { newVolcano, volcanoDaily, type VolcanoState } from './volcano.ts';
 
-export const SNAPSHOT_SCHEMA = 6;
+export const SNAPSHOT_SCHEMA = 7;
 
 export interface Storm {
   id: number;
@@ -90,6 +92,10 @@ export interface World {
 
   // ---- Life (phase 2) ----
   life: Life;
+  /** Births, deaths and parentage of the living and their forebears (see annals.ts). */
+  ledger: Ledger;
+  /** What the world has seen happen, and the running tallies its causes are read from (see observatory.ts). */
+  watch: Watch;
   species: SpeciesInfo[];
   /** Dead flesh per cell (one unit ≈ 4 energy). Feeds scavengers, then the soil. */
   carrion: Uint8Array;
@@ -166,6 +172,8 @@ export function createWorld(seed: number, size = 768): World {
     heightDelta: new Map(),
     events: [],
     life: new Life(),
+    ledger: new Ledger(),
+    watch: newWatch(),
     species: [],
     carrion: new Uint8Array(n),
     nextOrgId: 1,
@@ -218,6 +226,7 @@ export function step(world: World, ticks: number, afterTick?: (world: World) => 
       geologyDaily(world);
       upheavalDaily(world);
       lifeDaily(world);
+      if (world.lifeSeeded) observeDaily(world);
     }
     if (afterTick) afterTick(world);
   }

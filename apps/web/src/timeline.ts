@@ -7,7 +7,7 @@ import './style.css';
 import './pages.css';
 import './timeline.css';
 import { restoreScroll, watchWorld } from './live.ts';
-import { DATA, islands, mapShift } from './records.ts';
+import { DATA, islands, mapShift, showCurrentPage } from './records.ts';
 
 interface Day {
   date: string;
@@ -391,4 +391,5 @@ async function boot(): Promise<void> {
   }
 }
 
+showCurrentPage();
 void boot();
