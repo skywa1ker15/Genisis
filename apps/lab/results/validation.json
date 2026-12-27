@@ -1,0 +1,275 @@
+{
+ "generatedAt": "2026-12-27T11:11:53.682Z",
+ "engine": "GENESIS engine 60517ab, save format 7, SHA-256 of its sources 0f68023bffd5119a",
+ "tests": [
+  {
+   "id": "A",
+   "title": "A world left alone",
+   "question": "Left alone for many generations, does the world keep changing: its numbers, what animals do, what they know, their personalities and their kinds?",
+   "method": "Founding islands grown and populated as the live one was, never touched, with all upheavals. The first fifth of the run (after the warm-up) is compared with the last fifth. There is no control arm: each world is compared with its own past. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "supported",
+   "findings": [
+    "Held: the largest population is at least 1.5 times the smallest (4 of 4 seeds).",
+    "Held: at least 5% of all time is spent on different activities in the last fifth than in the first (total variation distance ≥ 0.05) (3 of 4 seeds).",
+    "Held: the share of animals knowing some technique changes by at least 5 percentage points, or a technique is newly found or lost (4 of 4 seeds).",
+    "Held: the mean of boldness, curiosity, temper or warmth moves by at least 5 of 255 (4 of 4 seeds).",
+    "Held: at least a quarter of the animals alive at the end belong to kinds that did not exist at the start (4 of 4 seeds).",
+    "Population, lowest to highest: seed 1: 65 to 1,849, 65 at the end; seed 2: 1,387 to 5,091, 1,387 at the end; seed 4: 151 to 2,297, 575 at the end; seed 5: 701 to 4,135, 3,264 at the end.",
+    "Time spent on different activities in the last fifth than in the first: seed 1: 11.3% (most: grazing, 70.8% to 60.4%); seed 2: 14.1% (most: grazing, 79.2% to 66.1%); seed 4: 10.9% (most: grazing, 74.4% to 64.4%); seed 5: 3.1% (most: grazing, 75.8% to 77.2%).",
+    "Largest change in who knows what: seed 1: digging for roots, 66.7% to 15.8% of animals; 2 techniques newly held, 1 lost; seed 2: gathering along the shore, 9.6% to 65.0% of animals; 2 techniques newly held, 0 lost; seed 4: gathering along the shore, 0.0% to 40.2% of animals; 1 techniques newly held, 0 lost; seed 5: digging for roots, 23.7% to 61.0% of animals; 3 techniques newly held, 0 lost.",
+    "Largest shift in mean personality (of 255): seed 1: warmth 136.3 to 119.0; seed 2: temper 41.7 to 53.5; seed 4: temper 78.4 to 64.4; seed 5: temper 43.7 to 48.9.",
+    "Animals at the end belonging to kinds that arose or came ashore during the run: seed 1: 100%; seed 2: 100%; seed 4: 100%; seed 5: 100%.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): these checks ask only whether things change, which chance alone can bring about; they do not show that the change was adaptive. New kinds include castaways from the sea: their descendants are 82%, 21%, 100%, 37% of the animals at the end.",
+    "Seed 3 is left out: only 0 animals were alive when the experiment was to begin."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "4 seeds × 1 arm, 192-cell map, 4 years before, 15.0 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 568; seed 2: 1,806; seed 4: 262; seed 5: 635"
+    },
+    {
+     "label": "Mean generation reached",
+     "value": "seed 1: 5.8; seed 2: 37.8; seed 4: 9.8; seed 5: 22.5"
+    },
+    {
+     "label": "Turnovers of life (time over mothers’ mean age at birth)",
+     "value": "seed 1: 21.9; seed 2: 36.5; seed 4: 19.7; seed 5: 21.8"
+    },
+    {
+     "label": "Kinds at start and end",
+     "value": "seed 1: 4 and 6; seed 2: 5 and 19; seed 4: 8 and 4; seed 5: 3 and 48"
+    }
+   ]
+  },
+  {
+   "id": "B",
+   "title": "Without meat-eaters",
+   "question": "When every meat-eater is taken away, what happens to prey, vegetation, soil and the hunters that are left?",
+   "method": "Each seed is one world, lived in untouched for the warm-up years and then copied: every arm starts from the same animals, plants and ground. In one arm every animal whose Diet gene is 60% or more is taken off the island once, leaving no carcasses. Mixed feeders (25 to 60%), which also hunt, stay: they are the “other hunters”. Nothing stops meat-eaters from evolving again or coming ashore. “control-b” is the untouched world again with other dice, and shows how far apart chance alone sets two worlds: “more than chance” means a larger difference than that (root mean square over the seeds, on a ratio scale). Means over the whole experiment are compared. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "not supported",
+   "findings": [
+    "Did not hold: plant-eaters are more numerous by at least 10%, and by more than chance (0 of 4 seeds).",
+    "Did not hold: plant growth on land is lower by at least 5%, and by more than chance (0 of 4 seeds).",
+    "Did not hold: soil quality differs, either way, by at least 2%, and by more than chance (0 of 4 seeds).",
+    "Did not hold: mixed feeders are more numerous by at least 10%, and by more than chance (0 of 4 seeds).",
+    "Plant-eaters: seed 1: 771 against 721 (+7%); seed 2: 1,835 against 2,536 (-28%); seed 4: 433 against 496 (-13%); seed 5: 1,456 against 1,456 (+0%). Two untouched worlds differ by about 58%.",
+    "Plant growth on land (0–255): seed 1: 48.9 against 52.4 (-7%); seed 2: 26.6 against 24.8 (+7%); seed 4: 41.3 against 40.3 (+2%); seed 5: 51.2 against 51.2 (+0%). Two untouched worlds differ by about 24%.",
+    "Soil quality (0–255): seed 1: 77.7 against 78.4 (-1%); seed 2: 66.7 against 65.9 (+1%); seed 4: 77.7 against 77.9 (-0%); seed 5: 91.2 against 91.2 (+0%). Two untouched worlds differ by about 2%.",
+    "Mixed feeders: seed 1: 198 against 184 (+8%); seed 2: 1 against 2 (-19%); seed 4: 2 against 1 (+147%); seed 5: 34 against 34 (+0%). Two untouched worlds differ by about 498%.",
+    "Meat-eaters taken away: seed 1: 16; seed 2: 1; seed 4: 23; seed 5: 0. Meat-eaters alive at the end: seed 1: 0 (control 5); seed 2: 48 (control 0); seed 4: 0 (control 48); seed 5: 9 (control 9).",
+    "Kills per 100 animals and day: seed 1: 0.23 (control 0.29); seed 2: 0.52 (control 0.03); seed 4: 0.14 (control 0.49); seed 5: 0.07 (control 0.07).",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): in 3 of 4 worlds meat-eaters were under 5% of all animals when they were taken away (seed 1: 16 of 568, seed 2: 1 of 1,806, seed 4: 23 of 262, seed 5: 0 of 635), so there was little to remove; where none was, the two arms are the same world twice. Islands this small hardly keep hunters, and the question needs a larger one.",
+    "Seed 3 is left out: only 0 animals were alive when the experiment was to begin."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "4 seeds × 3 arms, 192-cell map, 4 years before, 3.0 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 568; seed 2: 1,806; seed 4: 262; seed 5: 635"
+    }
+   ]
+  },
+  {
+   "id": "C",
+   "title": "Cut off in a colder land",
+   "question": "Does a group cut off in a different habitat grow apart from the population it came from, in its genes and in its ways?",
+   "method": "Each seed is one world, lived in untouched for the warm-up years and then copied: every arm starts from the same animals, plants and ground. Up to 120 random animals of its commonest plant-eating kind are copied to an empty island elsewhere, at one place, with no other animals. In “cold” that island is 8 °C colder; “same” is the same island at its ordinary climate and shows what isolation and a small founding group do by themselves. “source” is the original world, undisturbed. Upheavals happen everywhere; castaways can land everywhere, but only descendants of the chosen kind (by the record of kinds, through the mother) are measured. The empty islands do not grow. Distance is the engine’s own geneticDistance between mean genomes; 7 is about where the engine names a new kind. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "mixed",
+   "findings": [
+    "Held: the genetic distance between cold and source is at least 3.5 in the last third of the run and larger than in the first third (4 of 4 seeds).",
+    "Did not hold: cold ends further from the source than the same-climate island does (1 of 4 seeds; 2 could not be judged).",
+    "Did not hold: the preferred temperature of the cold group ends at least 1 °C below that of the same-climate group (1 of 4 seeds; 2 could not be judged).",
+    "Did not hold: the cold group spends at least 10% of its time differently from the source (total variation distance ≥ 0.10, last third) (1 of 4 seeds).",
+    "Held: the mean of boldness, curiosity, temper or warmth differs from the source by at least 5 of 255 (last third) (3 of 4 seeds).",
+    "Genetic distance from the source, first third to last third: cold land, seed 1: 4.8 to 17.9; seed 2: 3.4 to 12.2; seed 4: 3.0 to 8.4; seed 5: 1.5 to 16.3. Same climate, seed 1: 4.9 to 15.4; seed 2: 3.2 to 12.3; seed 4: 2.5 to n/a; seed 5: 4.4 to n/a.",
+    "Preferred temperature at the end (°C), cold land against same climate against source: seed 1: 6.8 / 7.5 / 7.3; seed 2: 19.2 / 20.2 / 19.4; seed 4: 6.9 / n/a / 7.4; seed 5: 13.7 / n/a / 7.8.",
+    "Time spent differently from the source at the end: cold seed 1: 11.6%; seed 2: 4.3%; seed 4: 5.2%; seed 5: 9.8%; same climate seed 1: 9.5%; seed 2: 8.7%; seed 4: n/a; seed 5: n/a.",
+    "Largest personality difference from the source (of 255): cold seed 1: 10.2; seed 2: 1.1; seed 4: 9.9; seed 5: 11.9; same climate seed 1: 2.0; seed 2: 4.4; seed 4: n/a; seed 5: n/a.",
+    "Descendants alive at the end, cold / same climate / source: seed 1: 5 / 647 / 464; seed 2: 1,250 / 254 / 3,135; seed 4: 754 / 0 / 51; seed 5: 5 / 0 / 1,044. Where a line died out it cannot be compared, and does not count as a pass.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): some lines ended with fewer than 30 animals or none (cold in seed 1, same in seed 4, cold in seed 5, same in seed 5); means over so few are mostly chance, and a line that died out says nothing about divergence.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): the source shares its island with hunters and rivals and the sent group does not, so the cold is not the only difference between those two.",
+    "Seed 3 is left out: only 0 animals were alive when the experiment was to begin."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "4 seeds × 3 arms, 192-cell map, 4 years before, 5.0 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 568; seed 2: 1,806; seed 4: 262; seed 5: 635"
+    },
+    {
+     "label": "Animals sent",
+     "value": "seed 1: 120; seed 2: 120; seed 4: 120; seed 5: 120"
+    },
+    {
+     "label": "Mean generation at the end, cold land",
+     "value": "seed 1: 12.4; seed 2: 23.4; seed 4: 14.1; seed 5: 13.8"
+    }
+   ]
+  },
+  {
+   "id": "D",
+   "title": "A long famine",
+   "question": "When food stays short, do animals compete more, move further, breed less and starve more?",
+   "method": "Each seed is one world, lived in untouched for the warm-up years and then copied: every arm starts from the same animals, plants and ground. In one arm 12% of all plant growth, on land and in the shallows, is taken away at the end of every day for the whole experiment. “control-b” is the untouched world again with other dice, and shows how far apart chance alone sets two worlds: “more than chance” means a larger difference than that (root mean square over the seeds, on a ratio scale). Rates are per animal and day over the whole experiment. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "mixed",
+   "findings": [
+    "Did not hold: the share of time spent fighting is at least 10% higher, and by more than chance (0 of 4 seeds).",
+    "Held: animals end up at least 10% further from where they were 10 days before, and by more than chance (3 of 4 seeds).",
+    "Held: births per animal and day are at least 10% lower, and by more than chance (3 of 4 seeds).",
+    "Did not hold: the share of deaths that are starvation is at least 10% higher, and by more than chance (2 of 4 seeds).",
+    "Held: the population is at least 10% smaller, and by more than chance (4 of 4 seeds).",
+    "Share of time spent fighting: seed 1: 0.01% against 0.02% (-18%); seed 2: 0.01% against 0.01% (-27%); seed 4: 0.01% against 0.01% (+17%); seed 5: 0.02% against 0.01% (+268%). Two untouched worlds differ by about 287%.",
+    "Cells moved in 10 days: seed 1: 23.4 against 14.1 (+66%); seed 2: 10.9 against 12.2 (-11%); seed 4: 24.4 against 13.6 (+80%); seed 5: 23.5 against 10.5 (+124%). Two untouched worlds differ by about 15%.",
+    "Births per 1,000 animals and day: seed 1: 7.0 against 18.1 (-61%); seed 2: 16.8 against 17.2 (-2%); seed 4: 4.0 against 14.1 (-72%); seed 5: 6.2 against 14.3 (-57%). Two untouched worlds differ by about 8%.",
+    "Share of deaths by starvation: seed 1: 45% against 31% (+43%); seed 2: 77% against 62% (+23%); seed 4: 59% against 43% (+39%); seed 5: 70% against 72% (-3%). Two untouched worlds differ by about 38%.",
+    "Population: seed 1: 251 against 574 (-56%); seed 2: 949 against 2,089 (-55%); seed 4: 28 against 203 (-86%); seed 5: 399 against 1,044 (-62%). Two untouched worlds differ by about 31%.",
+    "Deaths by cause, famine against control: seed 1: starvation 45%/31%, thirst 1%/2%, predation 5%/21%, old age 17%/12%, exposure 32%/32%, fire 0%/1%, disease 0%/1%; seed 2: starvation 77%/62%, thirst 1%/7%, predation 1%/5%, old age 13%/24%, exposure 9%/0%, fire 0%/1%, disease 0%/0%; seed 4: starvation 59%/43%, thirst 1%/0%, predation 19%/28%, old age 3%/7%, exposure 16%/18%, fire 0%/1%, disease 2%/4%; seed 5: starvation 70%/72%, thirst 1%/1%, predation 0%/0%, old age 16%/16%, exposure 13%/9%, fire 0%/2%, disease 0%/0%.",
+    "Share of time trekking, famine against control: seed 1: 2.06%/1.37%; seed 2: 1.55%/1.05%; seed 4: 3.44%/1.64%; seed 5: 2.74%/0.93%.",
+    "Plant growth on land, famine against control (0–255): seed 1: 1.2/53.5; seed 2: 0.9/26.9; seed 4: 1.2/39.8; seed 5: 1.5/55.5.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): the famine was far harsher than meant: with 12% taken every day the plants fell to 1.2 of 255 on average, so this shows a collapse of the food supply and not a shortage.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): fights are over so quickly that they take less than 0.1% of the time even in untouched worlds; time spent fighting is too rough a measure of competition.",
+    "Seed 3 is left out: only 0 animals were alive when the experiment was to begin."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "4 seeds × 3 arms, 192-cell map, 4 years before, 1.5 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 568; seed 2: 1,806; seed 4: 262; seed 5: 635"
+    }
+   ]
+  },
+  {
+   "id": "E",
+   "title": "One group that knows",
+   "question": "If one group alone knows a technique, does it spread to others by learning?",
+   "method": "Each seed is one world, lived in untouched for the warm-up years and then copied: every arm starts from the same animals, plants and ground. The technique is first wiped from every memory in both arms. In “seeded” the 30 adults nearest the densest spot of the commonest suitable kind are then given it. In “unseeded” nobody is, which shows how much animals find out by themselves. Every day each new holder’s own life record is read: whether it worked the technique out or learned it, and from whom, so knowledge is traced back to the group or to another discoverer. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "supported",
+   "findings": [
+    "Held: more animals learned it from another than worked it out themselves in the seeded world (4 of 4 seeds).",
+    "Held: a year or more after the start, at least 30 living animals that were not in the group know it, by a chain of learning that begins in the group (4 of 4 seeds).",
+    "Held: over the last third the seeded world has a larger share of holders than the unseeded one (4 of 4 seeds).",
+    "Held: animals knowing it by learning from the group’s line occupy at least three times as many 16-cell areas as the group did (4 of 4 seeds).",
+    "Technique followed: digging for roots. Given to seed 1: 30 Ziadrith; seed 2: 30 Gloutuk; seed 4: 30 Stiamox; seed 5: 30 Zastoglith.",
+    "Since then in the seeded world: seed 1: learned from another 1,159, worked out alone 1; seed 2: learned from another 7,764, worked out alone 1; seed 4: learned from another 271, worked out alone 0; seed 5: learned from another 749, worked out alone 0. In the unseeded one: seed 1: learned 0, worked out 0; seed 2: learned 2, worked out 2; seed 4: learned 0, worked out 0; seed 5: learned 402, worked out 2.",
+    "Living holders at the end whose knowledge goes back to the group: seed 1: 156 (most at any reading 461); to other discoverers 14; not traceable 0; seed 2: 1,504 (most at any reading 2,395); to other discoverers 0; not traceable 0; seed 4: 27 (most at any reading 118); to other discoverers 0; not traceable 0; seed 5: 243 (most at any reading 346); to other discoverers 0; not traceable 0.",
+    "Share of animals knowing it in the last third, seeded against unseeded: seed 1: 45.6% / 0.0%; seed 2: 71.8% / 0.0%; seed 4: 24.2% / 0.0%; seed 5: 16.8% / 1.5%.",
+    "Areas reached by the group’s knowledge, as a multiple of the group’s own: seed 1: ×29.0; seed 2: ×79.0; seed 4: ×7.0; seed 5: ×33.0.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): the group was given the technique at more than ordinary skill (150 of 255, where 128 is ordinary), which may have helped it to last.",
+    "Seed 3 is left out: only 0 animals were alive when the experiment was to begin."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "4 seeds × 2 arms, 192-cell map, 4 years before, 2.0 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 568; seed 2: 1,806; seed 4: 262; seed 5: 635"
+    },
+    {
+     "label": "The engine’s own tally since the start, seeded",
+     "value": "seed 1: 1 found, 1,167 taught; seed 2: 0 found, 7,804 taught; seed 4: 0 found, 273 taught; seed 5: 0 found, 0 taught"
+    },
+    {
+     "label": "Longest chain of learning",
+     "value": "seed 1: 13 steps; seed 2: 26 steps; seed 4: 9 steps; seed 5: 13 steps"
+    },
+    {
+     "label": "Holders on day 50, seeded / unseeded",
+     "value": "seed 1: 168 / 0; seed 2: 1,364 / 0; seed 4: 72 / 0; seed 5: 165 / 0"
+    },
+    {
+     "label": "Holders on day 100, seeded / unseeded",
+     "value": "seed 1: 417 / 0; seed 2: 1,113 / 0; seed 4: 37 / 0; seed 5: 46 / 0"
+    },
+    {
+     "label": "Holders on day 200, seeded / unseeded",
+     "value": "seed 1: 170 / 0; seed 2: 1,504 / 0; seed 4: 27 / 0; seed 5: 243 / 397"
+    }
+   ]
+  },
+  {
+   "id": "F",
+   "title": "The same start, other dice",
+   "question": "How differently does the same world turn out when only chance differs?",
+   "method": "One island, lived in untouched for the warm-up years if there are any, then copied, each copy stirred with other random numbers at the moment of copying; here a seed is a set of dice, and the island is always that of the first seed. “repeat” runs the first copy a second time with the same dice. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "supported",
+   "findings": [
+    "Held: with the same dice the final worlds are identical to the last byte, so any difference between copies comes from the dice (over all copies).",
+    "Held: the largest final population among the copies is at least 1.5 times the smallest (over all copies).",
+    "Held: the mix of founding lines at the end differs by at least 25% between copies on average (Bray–Curtis dissimilarity ≥ 0.25) (over all copies).",
+    "Held: the commonest kind at the end is not descended from the same founding line in every copy (over all copies).",
+    "The same dice twice gave the identical world, byte for byte.",
+    "Animals at the end: dice 1: 850; dice 2: 502; dice 3: 1,666; dice 4: 237.",
+    "Founding line of the most animals at the end: dice 1: Ziadrith; dice 2: Ziadrith; dice 3: Ziadrith; dice 4: Drialis.",
+    "Kinds alive at the end, and kinds lost on the way: dice 1: 9 and 10; dice 2: 8 and 12; dice 3: 6 and 6; dice 4: 6 and 13.",
+    "Mean difference between copies in the mix of founding lines as time passes: day 40 12%, day 100 31%, day 200 52%, day 300 58%, day 400 62%.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): 4 copies are few to measure a spread with."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "4 seeds × 2 arms, 192-cell map, 4 years before, 4.0 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 568; seed 2: 568; seed 3: 568; seed 4: 568"
+    },
+    {
+     "label": "Plant growth on land at the end (0–255)",
+     "value": "dice 1: 64.3; dice 2: 50.2; dice 3: 25.1; dice 4: 30.9"
+    },
+    {
+     "label": "Great events",
+     "value": "dice 1: 47; dice 2: 47; dice 3: 44; dice 4: 69"
+    }
+   ]
+  },
+  {
+   "id": "G",
+   "title": "Losing those who know",
+   "question": "When all who know a technique die, or all the older adults, does the knowledge vanish?",
+   "method": "Each seed is one world, lived in untouched for the warm-up years and then copied: every arm starts from the same animals, plants and ground. The technique is the most widely held one that at most half of the animals know (or the commonest, if none qualifies). “holders” loses every animal that knows it; “random” loses as many animals drawn at random. “elders” loses every animal past half of its lifespan; “random-e” loses as many at random. Removed animals leave no carcasses. Shares are of all living animals. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "not supported",
+   "findings": [
+    "Did not hold: a year after the holders are gone, the share of holders is below half of what it is where as many were removed at random (1 of 4 seeds; 2 could not be judged).",
+    "Did not hold: nobody knows the technique in the last reading of the world that lost its holders, while somebody does where as many were removed at random (0 of 4 seeds; 2 could not be judged).",
+    "Did not hold: over the first 100 days after the elders are gone, the share of holders is at least 20% lower than where as many were removed at random (0 of 4 seeds; 2 could not be judged).",
+    "Technique: seed 1: hunting together, known by 1 of 568 animals; seed 2: digging for roots, known by 393 of 1,806 animals; seed 4: nobody knew any technique, so nothing could be tested; seed 5: nobody knew any technique, so nothing could be tested.",
+    "After all holders were taken away: seed 1: known again by day 55, half its old share by day 55; seed 2: known again by day 105, half its old share never regained; seed 4: not applicable; seed 5: not applicable.",
+    "Share knowing it on day 100, holders gone against as many at random: seed 1: 0.4% / 0.1%; seed 2: 0.0% / 78.5%; seed 4: 0.0% / 0.0%; seed 5: 0.0% / 0.0%; in the last reading seed 1: 0.3% / 0.3%; seed 2: 2.4% / 55.1%; seed 4: 0.0% / 0.0%; seed 5: 0.0% / 0.0%.",
+    "Share over the first 100 days, elders gone against as many at random: seed 1: 0.3% / 0.2% (240 taken; 0 and 0 of them holders); seed 2: 64.0% / 51.3% (380 taken; 79 and 87 of them holders); seed 4: 0.0% / 0.0% (50 taken; 0 and 0 of them holders); seed 5: 0.0% / 0.0% (131 taken; 0 and 0 of them holders).",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): only 1 of 4 worlds had 20 or more animals that knew the technique (seed 1: 1, seed 2: 393, seed 4: 0, seed 5: 0), so only that one says anything about losing knowledge; it should have begun from worlds where a technique was already widespread.",
+    "Weakness of the test, noted after the results were seen (the outcome is left as it was): the elders were no likelier than others to know it, so taking them away does not test whether elders carry knowledge.",
+    "Seed 3 is left out: only 0 animals were alive when the experiment was to begin."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "4 seeds × 4 arms, 192-cell map, 4 years before, 1.5 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 568; seed 2: 1,806; seed 4: 262; seed 5: 635"
+    },
+    {
+     "label": "Found again alone / taught, after the holders were gone",
+     "value": "seed 1: 1 / 0; seed 2: 3 / 88; seed 4: 0 / 0; seed 5: 1 / 8"
+    }
+   ]
+  }
+ ]
+}

@@ -270,6 +270,43 @@ function compare(c: Ctx, arm: string, lines: Line[]): void {
   }
 }
 
+/**
+ * Where a design turned out too weak to answer its question. These rules were added after the first results
+ * had been seen; they only add a remark and can change neither a check nor an outcome.
+ */
+function weaknesses(c: Ctx): string[] {
+  const out: string[] = [];
+  const arms = c.seeds;
+  if (c.spec.id === 'A') {
+    const sea = arms.map(({ arms: a }) => { const s = a.world.series.at(-1)!; const from = new Set(a.world.kinds.filter((k) => k.origin === 'sea').map((k) => k.id)); return s.pop ? sum(s.roots.filter(([id]) => from.has(id)).map(([, n]) => n)) / s.pop : NaN; });
+    out.push(`these checks ask only whether things change, which chance alone can bring about; they do not show that the change was adaptive. New kinds include castaways from the sea: their descendants are ${sea.map((v) => pct(v, 0)).join(', ')} of the animals at the end`);
+  }
+  if (c.spec.id === 'B') {
+    const few = arms.filter(({ arms: a }) => Number(a['no-hunters'].done.removed) < 0.05 * a.control.before.pop);
+    if (few.length) out.push(`in ${few.length} of ${arms.length} worlds meat-eaters were under 5% of all animals when they were taken away (${arms.map(({ seed, arms: a }) => `seed ${seed}: ${a['no-hunters'].done.removed} of ${whole(a.control.before.pop)}`).join(', ')}), so there was little to remove; where none was, the two arms are the same world twice. Islands this small hardly keep hunters, and the question needs a larger one`);
+  }
+  if (c.spec.id === 'C') {
+    const thin = arms.flatMap(({ seed, arms: a }) => ['source', 'cold', 'same'].filter((x) => (a[x].series.at(-1)!.line?.pop ?? 0) < 30).map((x) => `${x} in seed ${seed}`));
+    if (thin.length) out.push(`some lines ended with fewer than 30 animals or none (${thin.join(', ')}); means over so few are mostly chance, and a line that died out says nothing about divergence`);
+    out.push('the source shares its island with hunters and rivals and the sent group does not, so the cold is not the only difference between those two');
+  }
+  if (c.spec.id === 'D') {
+    const left = mean(arms.map(({ arms: a }) => over(a.famine, (s) => s.veg)));
+    if (left < 5) out.push(`the famine was far harsher than meant: with 12% taken every day the plants fell to ${fix(left)} of 255 on average, so this shows a collapse of the food supply and not a shortage`);
+    const k = arms[0]?.arms.control.names.acts.indexOf('Fighting') ?? -1;
+    if (k >= 0 && mean(arms.map(({ arms: a }) => over(a.control, (s) => s.acts[k]))) < 0.001) out.push('fights are over so quickly that they take less than 0.1% of the time even in untouched worlds; time spent fighting is too rough a measure of competition');
+  }
+  if (c.spec.id === 'E') out.push('the group was given the technique at more than ordinary skill (150 of 255, where 128 is ordinary), which may have helped it to last');
+  if (c.spec.id === 'F') out.push(`${arms.length} copies are few to measure a spread with`);
+  if (c.spec.id === 'G') {
+    const thin = arms.filter(({ arms: a }) => Number(a.holders.done['holders before']) < 20);
+    if (thin.length) out.push(`only ${arms.length - thin.length} of ${arms.length} worlds had 20 or more animals that knew the technique (${arms.map(({ seed, arms: a }) => `seed ${seed}: ${whole(Number(a.holders.done['holders before']))}`).join(', ')}), so ${arms.length - thin.length === 1 ? 'only that one says' : 'only those say'} anything about losing knowledge; it should have begun from worlds where a technique was already widespread`);
+    const real = arms.filter((x) => !thin.includes(x));
+    if (real.length && real.every(({ arms: a }) => Number(a.elders.done['holders removed']) <= Number(a['random-e'].done['holders removed']))) out.push('the elders were no likelier than others to know it, so taking them away does not test whether elders carry knowledge');
+  }
+  return out.map((x) => `Weakness of the test, noted after the results were seen (the outcome is left as it was): ${x}`);
+}
+
 export function assess(spec: TestSpec, results: Result[], missing: string[], distance: Distance): Verdict {
   const by = new Map<number, Arms>();
   for (const r of results) by.set(r.job.seed, { ...by.get(r.job.seed), [r.job.arm]: r });
@@ -293,7 +330,7 @@ export function assess(spec: TestSpec, results: Result[], missing: string[], dis
   return {
     id: spec.id, title: spec.title, question: spec.question,
     method: `${spec.method} A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.`,
-    outcome, findings: [...verdicts, ...c.findings, ...left.map((x) => `${x[0].toUpperCase()}${x.slice(1)}.`)],
+    outcome, findings: [...verdicts, ...c.findings, ...[...(c.seeds.length ? weaknesses(c) : []), ...left].map((x) => `${x[0].toUpperCase()}${x.slice(1)}.`)],
     measures: [
       ...(r ? [{ label: 'Worlds', value: `${c.seeds.length} seed${c.seeds.length === 1 ? '' : 's'} × ${spec.arms.length} arm${spec.arms.length === 1 ? '' : 's'}, ${r.job.start ? 'the live island' : `${r.job.size}-cell map`}, ${r.job.start ? '' : `${r.job.warm} years before, `}${fix(r.series.at(-1)!.day / 100, 1)} years of experiment` }] : []),
       ...(c.seeds.length ? [{ label: 'Animals at the start', value: each(c, (a) => whole(Object.values(a)[0].before.pop)) }] : []),
