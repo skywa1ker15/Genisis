@@ -31,8 +31,9 @@ export const enum LifeNote {
   Led = 21, // a: followers
   Kill = 22, // a: species of the prey
   Washed = 23, // came ashore as a castaway
+  Invented = 24, // fell into a habit of its own (see customs.ts)
 }
-export const LIFE_EVENTS = ['', 'born', 'orphaned', 'grown', 'mated', 'young', 'discovered', 'learned', 'escaped', 'hurt', 'befriended', 'friend-lost', 'rival', 'won', 'lost', 'trek', 'settled', 'sick', 'recovered', 'starving', 'disaster', 'led', 'kill', 'washed'] as const;
+export const LIFE_EVENTS = ['', 'born', 'orphaned', 'grown', 'mated', 'young', 'discovered', 'learned', 'escaped', 'hurt', 'befriended', 'friend-lost', 'rival', 'won', 'lost', 'trek', 'settled', 'sick', 'recovered', 'starving', 'disaster', 'led', 'kill', 'washed', 'invented'] as const;
 /** Milestones: pushed out only when nothing lesser is left. */
 const KEEP = new Set<number>([LifeNote.Born, LifeNote.Washed, LifeNote.Discovered, LifeNote.Orphaned]);
 

@@ -8,7 +8,8 @@
  * knew it dies, it is gone.
  */
 import type { World } from './world.ts';
-import { Act, BONDS, GENES, Gene, PLACES, TECHS, geneticDistance, type Life } from './organisms.ts';
+import { Act, BONDS, CUSTOMS, GENES, Gene, INSTINCTS, Instinct, PLACES, TECHS, geneticDistance, lean, type Life } from './organisms.ts';
+import { imitate } from './customs.ts';
 import { LifeNote, note } from './annals.ts';
 import type { Craft } from './observatory.ts';
 
@@ -48,7 +49,37 @@ export function newMind(world: World, s: number): void {
   L.know.fill(0, s * TECHS, s * TECHS + TECHS);
   L.way.fill(0, s * TECHS, s * TECHS + TECHS);
   L.doing[s] = L.hoard[s] = L.hoardX[s] = L.hoardY[s] = L.ill[s] = L.strain[s] = L.young[s] = L.region[s] = 0;
+  L.custom.fill(0, s * CUSTOMS, s * CUSTOMS + CUSTOMS);
 }
+
+// -------------------------------------------------------------- instincts ---
+const within = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+/** Leanings for a kind that has none on record: a little off neutral, or far off it, whichever way chance has it. */
+export const drawInstincts = (world: World, spread: number): number[] => Array.from({ length: INSTINCTS }, () => within(128 + (world.rng.next() + world.rng.next() - 1) * spread));
+/** Give an animal those of its kind, not quite exactly. */
+export function giveInstincts(world: World, s: number, kind: number[]): void {
+  const { life: L, rng } = world;
+  for (let k = 0; k < INSTINCTS; k++) L.instinct[s * INSTINCTS + k] = within(kind[k] + (rng.next() + rng.next() - 1) * 18);
+}
+/**
+ * What the young are born wanting: each leaning from one parent or the other, now and then copied wrong. Nobody
+ * decides what a good leaning is. An animal that cares too little for water dies of it and leaves none behind.
+ */
+export function inheritInstincts(world: World, s: number, mother: number, odds: number): void {
+  const { life: L, rng } = world;
+  const o = s * INSTINCTS;
+  const m = mother * INSTINCTS;
+  const rate = 0.02 + 0.12 * (L.genome[s * GENES + Gene.Mutability] / 255);
+  for (let k = 0; k < INSTINCTS; k++) {
+    let v = rng.next() < 0.5 ? L.instinct[m + k] : L.sireInstinct[m + k];
+    if (rng.next() < rate) v = within(v + (rng.next() < 0.06 ? (rng.next() - 0.5) * 240 : (rng.next() + rng.next() + rng.next() - 1.5) * 26));
+    L.instinct[o + k] = v;
+  }
+  // Now and then one is born with a mind quite unlike its parents'.
+  if (rng.next() < odds / 400) for (let n = 1 + rng.int(4); n > 0; n--) L.instinct[o + rng.int(INSTINCTS)] = rng.int(256);
+}
+/** How fed she must be, as a share of full, before she breeds. */
+export const breedsAt = (L: Life, s: number): number => 0.72 + 0.24 * lean(L.instinct[s * INSTINCTS + Instinct.Wait]);
 /** Experience shifts character. */
 export function shift(trait: Uint8Array, s: number, by: number): void {
   trait[s] = clampByte(trait[s] + by);
@@ -133,6 +164,7 @@ export function keepCompany(world: World, s: number, pal: number, d2: number, ef
   const L = world.life;
   const { rng } = world;
   const warm = L.warmth[s] / 255;
+  if (d2 < 30 && rng.next() < 0.006) imitate(world, s, pal);
   if (d2 < 12 && rng.next() < 0.12) {
     const b = bondOf(L, s, L.id[pal]);
     if (b >= 100) bond(world, s, pal, 1 + Math.round(3 * warm * rng.next() * 2));
@@ -159,7 +191,7 @@ export function keepCompany(world: World, s: number, pal: number, d2: number, ef
 /** Whether its body and surroundings would ever let it use a technique. */
 export function apt(L: Life, s: number, k: Tech): boolean {
   if (k === Tech.Roots || k === Tech.Bark) return L.plantEff[s] > 0.15;
-  if (k === Tech.Ambush || k === Tech.Pack) return L.meatEff[s] > 0.42;
+  if (k === Tech.Ambush || k === Tech.Pack) return L.hunts[s] === 1;
   return true;
 }
 const craftOf = (world: World, k: number): Craft | undefined => world.watch.crafts.find((c) => c.tech === k);
@@ -260,7 +292,10 @@ export interface Pulls {
   dark: boolean;
 }
 
-/** Weigh every need by how much this animal, being who it is, cares about it, and take the strongest. */
+/**
+ * Weigh every need by how much this animal, being who it is, cares about it, and take the strongest. The figures here
+ * are only where instinct starts from: what each animal has inherited bends every one of them, and that evolves.
+ */
 export function choose(world: World, s: number, p: Pulls): Goal {
   const L = world.life;
   const { rng } = world;
@@ -273,8 +308,12 @@ export function choose(world: World, s: number, p: Pulls): Goal {
   const hunger = 1 - p.ef;
   let best = Goal.Rest;
   let most = (0.2 + (p.dark ? 0.12 : 0) + (L.health[s] < 60 ? 0.2 : 0) + (L.ill[s] ? 0.25 : 0)) * (0.8 + 0.4 * rng.next());
+  const I = L.instinct;
+  const io = s * INSTINCTS;
+  const dark = p.dark ? 1 : 0;
   const pull = (g: Goal, v: number) => {
-    v *= 0.85 + 0.3 * rng.next();
+    const k = io + g * 3;
+    v *= (0.85 + 0.3 * rng.next()) * Math.exp((I[k] - 128 + (I[k + 1] - 128) * hunger + (I[k + 2] - 128) * dark) / 85);
     if (v > most) {
       most = v;
       best = g;
@@ -349,6 +388,10 @@ export const TECHNIQUES = [
   { key: 'refuge', name: 'fleeing to known refuges', short: 'Refuges' },
 ] as const;
 
+const NEEDS = ['drinking', 'eating', 'mating', 'company', 'following a leader', 'holding ground', 'exploring', 'comfort'];
+/** What each inherited leaning makes stronger, in order. */
+export const INSTINCT_NAMES: readonly string[] = [...NEEDS.flatMap((n) => [`drive for ${n}`, `drive for ${n} when hungry`, `drive for ${n} at night`]), 'readiness to kill', 'fearfulness', 'patience before breeding', 'gifts to each young'];
+
 export interface MindInfo {
   /** 0..100. */
   bold: number;
@@ -364,6 +407,10 @@ export interface MindInfo {
   leader: { id: number; slot: number } | null;
   followers: number;
   techniques: { tech: number; sureness: number; quality: number }[];
+  /** Its inherited leanings, 0..255, in the order of INSTINCT_NAMES. */
+  instincts: number[];
+  /** The customs it keeps, by number in world.customs.live. */
+  customs: number[];
   hoard: number;
   sick: boolean;
   young: number;
@@ -391,6 +438,8 @@ export function describeMind(world: World, s: number): MindInfo | null {
     home: L.homeX[s] ? { x: L.homeX[s], y: L.homeY[s] } : null,
     dangers: places(L.dangerX, L.dangerY, L.dangerV), goodPlaces: places(L.goodX, L.goodY, L.goodV), bonds: bonds.sort((a, b) => b.value - a.value),
     leader: L.leaderId[s] ? { id: L.leaderId[s], slot: L.leaderSlot[s] } : null,
+    instincts: Array.from(L.instinct.subarray(s * INSTINCTS, (s + 1) * INSTINCTS)),
+    customs: Array.from(L.custom.subarray(s * CUSTOMS, (s + 1) * CUSTOMS)).filter((k) => k > 0),
     followers, techniques, hoard: pc(L.hoard[s]), sick: L.ill[s] > 0, young: L.young[s],
   };
 }

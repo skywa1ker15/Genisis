@@ -26,7 +26,12 @@ import { DATA, EVENT_ICONS, getJson, islands, showCurrentPage } from './records.
 type Link = [hunter: number, prey: number, kills: number];
 type Flow = [from: number, to: number, kind: number, n: number];
 /** Written by apps/runner/src/site-extras.ts (ObservatoryFile). */
+interface CustomRow { name: string; what: string; parent: string | null; depth: number; firstTick: number; species: number; holders: number; peak: number; taught: number; by: [number, number][]; lostTick: number | null }
 interface Observed {
+  /** Absent in files written before the odds could drift. */
+  wild?: { odds: [string, string, number][]; links: [string, string, number][] } | null;
+  customs?: { invented: number; changed: number; keepers: number; live: CustomRow[]; past: CustomRow[] };
+  instincts?: { names: string[]; all: number[]; kinds: [number, number[]][] } | null;
   tick: number;
   size: number;
   causes: string[];
@@ -102,7 +107,7 @@ const YEARS_READ = 3;
 /** Days the ecosystem charts and the stability figures cover. */
 const RECENT = 200;
 const EMERGENT: Record<string, string> = {
-  discovery: 'Discoveries', tradition: 'Traditions', lost_craft: 'Lost techniques', collapse: 'Population collapses', explosion: 'Population explosions', migration: 'Migrations',
+  discovery: 'Discoveries', tradition: 'Traditions', custom: 'New customs', lost_craft: 'Lost techniques', anomaly: 'Anomalies', collapse: 'Population collapses', explosion: 'Population explosions', migration: 'Migrations',
   invasion: 'Invasions', local_extinction: 'Local extinctions', food_web: 'Food web shifts', habitat: 'Habitat change', war: 'Wars',
 };
 
@@ -147,8 +152,10 @@ const SECTIONS: { id: string; label: string; build: () => HTMLElement }[] = [
   { id: 'ecosystem', label: 'Ecosystem', build: ecosystem },
   { id: 'societies', label: 'Societies', build: societies },
   { id: 'culture', label: 'Culture', build: culture },
+  { id: 'instincts', label: 'Instincts', build: instinctSection },
   { id: 'migration', label: 'Migration', build: migration },
   { id: 'environment', label: 'Environment', build: environment },
+  { id: 'chance', label: 'Chance', build: chance },
   { id: 'causes', label: 'Causes', build: causes },
   { id: 'statistics', label: 'Statistics', build: statistics },
   { id: 'validation', label: 'Validation', build: validationSection },
@@ -661,6 +668,64 @@ function culture(): HTMLElement {
     'Techniques no animal is born with. Each one has to be worked out by trying, or learned by watching another, and is lost when its last holder dies.',
     el('p', 'ob-count', found ? `${found} of ${TECHNIQUES.length} techniques discovered, ${alive} in use today.` : `None of the ${TECHNIQUES.length} techniques has been discovered yet.`),
     cards,
+    ...customs(),
+  );
+}
+/** Habits nobody wrote down beforehand: where each came from, what it does, and who keeps it. */
+function customs(): Kid[] {
+  const c = obs?.customs;
+  const head = el('h3', '', 'Customs');
+  const note = el('p', 'note', 'Beyond the techniques above there is no list. A custom is a habit some animal fell into, and what it does is drawn by chance, for better or worse. Others copy it, now and then wrongly, and a wrong copy is a new custom.');
+  if (!c || !c.live.length) return [head, note, empty('Customs appear here once an animal comes up with one.', 'No custom is being kept yet.')];
+  const row = (k: string, v: Kid) => el('div', 'kv-row', el('span', '', k), el('b', '', v));
+  const card = (q: CustomRow) =>
+    el('article', `card ob-craft${q.lostTick !== null ? ' lost' : ''}`,
+      el('div', 'ob-craft-head', el('h3', '', `The ${q.name}`), el('span', `ob-state ${q.lostTick !== null ? 'bad' : 'good'}`, q.lostTick !== null ? 'Forgotten' : plural(q.holders, 'keeper'))),
+      el('p', 'note', `${cap(q.what)}.`),
+      row('First kept by', `the ${nameOf(q.species)}, ${day(q.firstTick)}`),
+      row('Came from', q.parent ? `a wrong copy of the ${q.parent} (${plural(q.depth, 'step')} from the first)` : 'nothing before it'),
+      row('Taken up from another', `${int(q.taught)} times`),
+      q.lostTick !== null ? row('Forgotten', `${day(q.lostTick)}, once ${plural(q.peak, 'keeper')}`) : null,
+      q.by.length ? el('div', 'ob-holders', ...q.by.slice(0, 3).map(([id, n]) => el('div', '', kindName(id), el('b', '', int(n))))) : null,
+    );
+  return [
+    head, note,
+    el('p', 'ob-count', `${int(c.invented)} invented from nothing, ${int(c.changed)} born of a wrong copy. ${plural(c.keepers, 'animal')} keep${c.keepers === 1 ? 's' : ''} at least one today.`),
+    el('div', 'ob-crafts', ...c.live.map(card)),
+    ...(c.past.length ? [el('h3', '', 'Lately forgotten'), el('div', 'ob-crafts', ...c.past.map(card))] : []),
+  ];
+}
+// ------------------------------------------------------------- instincts ---
+const signed = (v: number) => (v > 0 ? `+${v}` : v < 0 ? `−${-v}` : '0');
+function instinctSection(): HTMLElement {
+  const note = 'How strongly each need pulls is inherited, one leaning at a time, with copying errors. Nobody decides what a good leaning is: those that get an animal killed die with it. The first kinds to have them were dealt small ones by chance, and castaways bring their own. 0 is neutral, 100 is as far as a leaning can go.';
+  const q = obs?.instincts;
+  if (!q) return section('instincts', 'Instincts', note, empty('Leanings are shown from the next update.'));
+  const order = q.names.map((_, k) => k).sort((a, b) => Math.abs(q.all[b]) - Math.abs(q.all[a]));
+  const rows = q.kinds.map(([id, v]): Kid[] => {
+    const far = v.map((x, k) => [x, k]).sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).slice(0, 3);
+    return [kindName(id), ...far.map(([x, k]) => `${cap(q.names[k])} ${signed(x)}`)];
+  });
+  return section(
+    'instincts', 'Instincts', note,
+    el('h3', '', 'Where the whole island has moved furthest'),
+    table(['Leaning', 'Average'], order.slice(0, 8).map((k): Kid[] => [cap(q.names[k]), signed(q.all[k])])),
+    el('h3', '', 'What sets each kind apart'),
+    table(['Kind', 'Strongest leaning', 'Second', 'Third'], rows),
+  );
+}
+// ---------------------------------------------------------------- chance ---
+function chance(): HTMLElement {
+  const note = 'No upheaval has a fixed rate. Each one’s odds take a small step every day and now and then a leap, and how strongly one upheaval brings on another drifts too. At every new island day during an update, true random numbers are mixed in, so nothing here can be worked out in advance.';
+  const w = obs?.wild;
+  if (!w) return section('chance', 'Chance', note, empty('The odds are shown from the next update.'));
+  const times = (n: number) => (n >= 1 ? `${n.toFixed(1)}×` : `${n.toFixed(2)}×`);
+  return section(
+    'chance', 'Chance', note,
+    el('h3', '', 'Today’s odds, against the founding'),
+    bars(w.odds.map(([, name, n]) => ({ label: cap(name), n, text: times(n), colour: n >= 1 ? HUES[7] : HUES[0] }))),
+    el('h3', '', 'What brings on what, these days'),
+    w.links.length ? table(['Upheaval', 'Can set off', 'Chance'], w.links.map(([a, b, p]): Kid[] => [cap(a), b, pct(p)])) : empty('', 'Nothing is reliably setting off anything else just now.'),
   );
 }
 function craftCard(t: (typeof TECHNIQUES)[number], c: Craft | undefined): HTMLElement {

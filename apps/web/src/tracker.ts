@@ -11,7 +11,9 @@ import {
   TECHNIQUES,
   TICKS_PER_DAY,
   describeCell,
+  describeCustom,
   describeMind,
+  INSTINCT_NAMES,
   describeOrganism,
   lifeStory,
   worldDate,
@@ -93,8 +95,15 @@ const days = (ticks: number) => {
 
 const SPELL_WORDS: Record<SpellKind, string> = {
   hurricane: 'a hurricane', blizzard: 'a blizzard', heatwave: 'a heatwave', deluge: 'a flood', thunder: 'a dry lightning storm', plague: 'a plague', blight: 'a blight', bloom: 'a great bloom', winter: 'an impact winter',
-  swarm: 'a swarm of locusts', redtide: 'a red tide', radiance: 'the strange lights', frenzy: 'a blood frenzy', exodus: 'a great trek',
+  swarm: 'a swarm of locusts', redtide: 'a red tide', radiance: 'the strange lights', frenzy: 'a blood frenzy', exodus: 'a great trek', anomaly: 'something nobody can explain',
 };
+
+/** Where its inherited leanings depart most from neutral, in words. */
+function instincts(values: number[]): Child[] {
+  const far = values.map((v, k) => ({ v: Math.round(((v - 128) / 128) * 100), name: INSTINCT_NAMES[k] })).filter((q) => Math.abs(q.v) >= 8).sort((a, b) => Math.abs(b.v) - Math.abs(a.v)).slice(0, 5);
+  if (!far.length) return [h('p', { class: 'doss-note' }, 'All close to neutral.')];
+  return [h('p', { class: 'doss-note' }, 'Born with these, and passes them on. They decide how it weighs one need against another.'), ...far.map((q) => h('p', { class: 'doss-line' }, `${q.v > 0 ? 'Stronger' : 'Weaker'} ${q.name}`, h('small', {}, ` · ${q.v > 0 ? '+' : '−'}${Math.abs(q.v)} of 100`)))];
+}
 
 /** One event of a life as a plain sentence. `who` turns an identity into a name (or a button that goes to it). */
 export function tellEvent(world: World, e: LifeEvent, who: (id: number) => Child): Child[] {
@@ -157,13 +166,15 @@ export function tellEvent(world: World, e: LifeEvent, who: (id: number) => Child
       return [`Brought down ${an(kind(e.a))}.`];
     case 'washed':
       return ['Washed ashore from beyond the map.'];
+    case 'invented':
+      return ['Fell into a habit no animal had before.'];
     default:
       return [`${String((e as LifeEvent).kind || 'something happened').replace(/^./, (c) => c.toUpperCase())}.`]; // an event newer than this page
   }
 }
 
 const EVENT_TONE: Partial<Record<LifeEvent['kind'], string>> = {
-  discovered: 'gold', learned: 'gold', led: 'gold', won: 'good', recovered: 'good', young: 'good', befriended: 'good', escaped: 'good', orphaned: 'bad', 'friend-lost': 'bad', hurt: 'bad', lost: 'bad', sick: 'bad', starving: 'bad', disaster: 'bad', rival: 'bad',
+  discovered: 'gold', invented: 'gold', learned: 'gold', led: 'gold', won: 'good', recovered: 'good', young: 'good', befriended: 'good', escaped: 'good', orphaned: 'bad', 'friend-lost': 'bad', hurt: 'bad', lost: 'bad', sick: 'bad', starving: 'bad', disaster: 'bad', rival: 'bad',
 };
 
 /** Forebears by generation, nearest first, each animal once even where lines meet again. */
@@ -477,6 +488,8 @@ export class Tracker {
       trait('Set in its ways', 'Curious', mind.curious),
       trait('Placid', 'Hot-tempered', mind.temper),
       trait('Aloof', 'Warm', mind.warmth),
+      h('h3', {}, 'Inherited instincts'),
+      ...instincts(mind.instincts),
       h('h3', {}, 'Standing'),
       h('p', { class: 'doss-line' }, mind.rank >= 70 ? 'High' : mind.rank >= 56 ? 'Above most' : mind.rank > 44 ? 'Middling, or untested' : mind.rank > 30 ? 'Below most' : 'Low', h('small', {}, ` · rank ${mind.rank} of 100 among those it has met`)),
       h('p', { class: 'doss-line' }, mind.leader ? 'Follows ' : 'Follows nobody', mind.leader && this.who(mind.leader.id), h('small', {}, ` · ${mind.followers ? `${mind.followers.toLocaleString()} follow${mind.followers === 1 ? 's' : ''} it` : 'nobody follows it'}`)),
@@ -487,6 +500,13 @@ export class Tracker {
             return h('div', { class: 'craft' }, h('div', {}, h('b', {}, name.short), h('small', {}, name.name)), h('div', { class: 'meters' }, meter('Sure of it', t.sureness, '#e8b45a'), meter('Quality', t.quality, '#9ccbe8')));
           })
         : [h('p', { class: 'doss-note' }, 'It knows none of the techniques that have to be worked out or learned.')]),
+      h('h3', {}, 'Customs'),
+      ...(mind.customs.length
+        ? mind.customs.map((k) => {
+            const c = w.customs.live[k];
+            return c ? h('div', { class: 'craft' }, h('div', {}, h('b', {}, `The ${c.name}`), h('small', {}, describeCustom(c))), h('small', {}, `${c.holders.toLocaleString()} kept it at the last count${c.parent ? ` · grew out of the ${c.parent}` : ''}`)) : null;
+          })
+        : [h('p', { class: 'doss-note' }, 'It keeps none of the habits animals here have come up with.')]),
       h('h3', {}, 'Friends and rivals'),
       ...(mind.bonds.length ? [...friends.map((b) => tie(b.id, `${word(b.value)} (${b.value})`, 'good')), ...rivals.map((b) => tie(b.id, `${word(b.value)} (${String(b.value).replace('-', '−')})`, 'bad'))] : [h('p', { class: 'doss-note' }, 'It knows nobody in particular.')]),
       ...placeBlock,

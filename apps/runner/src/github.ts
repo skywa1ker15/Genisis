@@ -510,6 +510,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
         addCensus(dayCensus, c);
         const since = world.tick - TICKS_PER_DAY;
         const record = captureDay(world, dayCensus, [...dayEvents, ...world.events.filter((e) => e.tick > since)], realTimeOf(meta, world.tick));
+        if (opts.chance !== false) stir(world, getRandomValues(new Uint32Array(8))); // every island day is decided afresh
         if (firstDayPartial && dayRecords.length === 0) record.partial = true;
         dayRecords.push(record);
         dayCensus = newCensus();

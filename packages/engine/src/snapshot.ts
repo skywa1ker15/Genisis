@@ -14,6 +14,7 @@ import { LIFE_FIELDS, LIFE_LOG_FIELDS, Life, type SpeciesInfo } from './organism
 import { newCensus, newLifeCache, refreshMaps } from './life.ts';
 import { newClimate, type Climate, type Legend, type Scar, type Spell } from './upheaval.ts';
 import { Ledger } from './annals.ts';
+import { newCustoms, type Customs } from './customs.ts';
 import { newWatch, type Watch } from './observatory.ts';
 import type { Geology } from './geology.ts';
 import { newVolcano, type VolcanoState } from './volcano.ts';
@@ -44,6 +45,8 @@ interface Header {
   legend?: Legend | null;
   // Added in schema 7.
   watch?: Watch;
+  // Added in schema 8.
+  customs?: Customs;
   sections: { name: string; bytes: number }[];
 }
 
@@ -102,6 +105,7 @@ export function encodeSnapshot(world: World, { annals = true } = {}): Uint8Array
     scars: world.scars,
     legend: world.legend ?? null,
     watch: world.watch,
+    customs: world.customs,
     sections: sections.map(([name, b]) => ({ name, bytes: b.byteLength })),
   };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -212,6 +216,7 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     legend: header.legend ?? null,
     ledger: Ledger.fromBytes(sec.get('ledger')),
     watch: header.watch ?? newWatch(),
+    customs: header.customs ?? newCustoms(),
     nextId: header.nextId,
     heightDelta: new Map(),
     events: [],

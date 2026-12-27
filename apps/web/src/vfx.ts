@@ -19,7 +19,7 @@ const BUDGET: Record<Tier, { flames: number; embers: number; fountain: number; m
 type Height = (cell: number) => number;
 
 /** Spells that spread a veil over the ground, as the shader numbers them. */
-const VEIL: Partial<Record<SpellKind, number>> = { blizzard: 1, plague: 2, blight: 3, heatwave: 4, bloom: 5, swarm: 6, redtide: 7, frenzy: 8 };
+const VEIL: Partial<Record<SpellKind, number>> = { blizzard: 1, plague: 2, blight: 3, heatwave: 4, bloom: 5, swarm: 6, redtide: 7, frenzy: 8, anomaly: 9 };
 /** Ground spells drawn at once; must match the arrays in the shaders (and in ground.ts). */
 export const GROUND_SPELLS = 4;
 /** The spells that change the look of the ground, in the order every shader lists them. */
@@ -494,6 +494,12 @@ void main() {
     float n2 = texture2D(tNoise, p * 0.015 + uTime * vec2(0.006, -0.004)).g;
     a = smoothstep(0.40, 0.72, n1 * 0.4 + n2 * 0.6) * 0.5 * shore;
     col = mix(vec3(0.38, 0.07, 0.04), vec3(0.78, 0.30, 0.16), n2) * light;
+  } else if (vKind == 9) {
+    // Something without a name: a slow shimmer whose colours never settle.
+    float n2 = texture2D(tNoise, p * 0.008 + uTime * vec2(-0.003, 0.004) + n1 * 0.12).g;
+    float hue = texture2D(tNoise, p * 0.0024 - uTime * 0.0012).b * 3.0 + uTime * 0.03;
+    a = smoothstep(0.38, 0.70, n2) * 0.34;
+    col = (0.55 + 0.45 * cos(6.2832 * (hue + vec3(0.0, 0.36, 0.62)))) * (0.35 + 0.65 * light);
   } else {
     // Bloom: pollen hanging in sunlit drifts.
     float n2 = texture2D(tNoise, p * 0.016 + uTime * 0.003).g;

@@ -1015,7 +1015,7 @@ const GROUND_SURFACE = /* glsl */ `
     if (kind < 1.5) snow = max(snow, e * 0.95);
     else if (kind > 2.5 && kind < 3.5) blight = max(blight, e);
     else if (kind > 3.5 && kind < 4.5) bleach = max(bleach, e);
-    else if (kind > 4.5) bloom = max(bloom, e);
+    else if (kind > 4.5 && kind < 5.5) bloom = max(bloom, e);
   }
   float land = smoothstep(-0.1, 0.15, wp.y);
   gRough = 0.96;

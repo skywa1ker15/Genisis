@@ -10,6 +10,7 @@ import {
   createWorld,
   decodeReplay,
   describeCell,
+  describeFx,
   lavaGlow,
   dietWord,
   formatWorldDate,
@@ -324,7 +325,7 @@ interface Happening {
   slot?: number;
 }
 
-const SPELLS: Record<Spell['kind'], { name: (s: Spell) => string; fact: string; local: boolean }> = {
+const SPELLS: Record<Spell['kind'], { name: (s: Spell) => string; fact: string | ((s: Spell) => string); local: boolean }> = {
   hurricane: { name: (s) => `Hurricane ${s.name}`, fact: 'Fells trees and drenches the land as it crosses. The eye is calm.', local: true },
   blizzard: { name: () => 'Blizzard', fact: 'Driven snow, and far colder than the season.', local: true },
   heatwave: { name: () => 'Heatwave', fact: 'Far hotter than the season, and the ground is drying out.', local: true },
@@ -338,6 +339,7 @@ const SPELLS: Record<Spell['kind'], { name: (s: Spell) => string; fact: string; 
   radiance: { name: () => 'Strange lights', fact: 'Freak births are many times more common everywhere while they last.', local: false },
   frenzy: { name: () => 'Blood frenzy', fact: 'Animals here are attacking whoever stands beside them.', local: true },
   exodus: { name: () => 'Great trek', fact: 'A whole kind is walking to new country.', local: true },
+  anomaly: { name: (s) => `The ${s.name}`, fact: (s) => `Nobody can explain it: ${describeFx(s.fx ?? {})}.`, local: true },
   winter: { name: () => 'Impact winter', fact: 'Dust dims the sun everywhere: colder, and plants are dying back.', local: false },
 };
 
@@ -353,7 +355,7 @@ function happenings(w: World, tick: number): Happening[] {
       key: `s${s.id}`,
       icon: s.kind === 'winter' ? EVENT_ICONS.meteor : EVENT_ICONS[s.kind],
       name: kind.name(s),
-      fact: `${kind.fact} ${s.killed ? `${s.killed.toLocaleString()} dead so far. ` : ''}About ${days(left)} left.`,
+      fact: `${typeof kind.fact === 'string' ? kind.fact : kind.fact(s)} ${s.killed ? `${s.killed.toLocaleString()} dead so far. ` : ''}About ${days(left)} left.`,
       at: kind.local ? () => viewer!.spellAt(s) : crater && (() => crater),
       reach: kind.local ? s.r : crater?.r,
     });
@@ -428,7 +430,7 @@ function showInCell(...content: Node[]): void {
 
 // -------------------------------------------------------- while you were away ---
 /** Kinds of event that change the island rather than tally it: these win a place on the card first. */
-const UPHEAVAL = new Set(['eruption', 'meteor', 'earthquake', 'tsunami', 'hurricane', 'blizzard', 'heatwave', 'deluge', 'thunder', 'plague', 'blight', 'bloom', 'climate_shift', 'strangers', 'novelty', 'freak', 'swarm', 'redtide', 'radiance', 'frenzy', 'exodus', 'legend', 'unrest', 'fissure', 'new_land', 'wildfire', 'extinction', 'adaptation', 'islet', 'land_bridge']);
+const UPHEAVAL = new Set(['eruption', 'meteor', 'earthquake', 'tsunami', 'hurricane', 'blizzard', 'heatwave', 'deluge', 'thunder', 'plague', 'blight', 'bloom', 'climate_shift', 'strangers', 'novelty', 'freak', 'swarm', 'redtide', 'radiance', 'frenzy', 'exodus', 'legend', 'unrest', 'anomaly', 'omen', 'fissure', 'new_land', 'wildfire', 'extinction', 'adaptation', 'islet', 'land_bridge']);
 const awayWeight = (e: EventRow) => e.significance * 10 + (UPHEAVAL.has(e.type) ? 5 : e.type === 'population_decline' ? 0 : 3);
 
 /** The biggest recorded events since the last visit; on a first visit, since the update before this one. */

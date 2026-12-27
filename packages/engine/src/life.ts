@@ -18,12 +18,13 @@
 import { TICKS_PER_DAY, worldDate } from './core.ts';
 import { SEA_LEVEL, SHALLOW_DEPTH, Water } from './worldgen.ts';
 import { lakeBeds, seasonalOffset } from './environment.ts';
-import { Goal, Tech, apt, bond, bondOf, choose, contrast, discover, dread, favour, fear, keepCompany, mindsDaily, newMind, reinforce, shift, skill, tries, watchOther } from './mind.ts';
+import { NO_WAYS, Way, habit, habits, invent } from './customs.ts';
+import { breedsAt, drawInstincts, giveInstincts, inheritInstincts, Goal, Tech, apt, bond, bondOf, choose, contrast, discover, dread, favour, fear, keepCompany, mindsDaily, newMind, reinforce, shift, skill, tries, watchOther } from './mind.ts';
 import { LifeNote, note } from './annals.ts';
 import { tallyBirths, tallyDeath, tallyKill } from './observatory.ts';
-import { climateOffset, freakOdds, spellTemp, thermalSpells } from './upheaval.ts';
+import { climateOffset, freakOdds, insightAt, spellTemp, thermalSpells } from './upheaval.ts';
 import { regionName } from './describe.ts';
-import { Act, BODY_PLANS, CAN_FLY, LOG, PLACES, TECHS, COMPARED, NOVELTIES, NOVELTY_AT, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
+import { Act, BODY_PLANS, CAN_FLY, CUSTOMS, INSTINCTS, Instinct, lean, LOG, PLACES, TECHS, COMPARED, NOVELTIES, NOVELTY_AT, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
 import { capacity, type World } from './world.ts';
 
 /** Energy from one unit of vegetation, before digestion efficiency. */
@@ -124,6 +125,7 @@ export function seedLife(world: World): void {
     const info: SpeciesInfo = { id: k + 1, name, founder: base, originTick: world.tick, parent: null, extinctTick: null, peak: 0, markPop: 0, markTick: world.tick };
     world.species.push(info);
 
+    const mind = drawInstincts(world, 24);
     const opt = -5 + 40 * (base[Gene.Thermal] / 255);
     const want = Math.max(8, Math.round(f.density * landScale));
     let placed = 0;
@@ -147,6 +149,7 @@ export function seedLife(world: World): void {
           const v = base[g] === 0 && g > Gene.Crest ? 0 : base[g] + Math.round(rng.range(-9, 9));
           life.genome[o + g] = v < 0 ? 0 : v > 255 ? 255 : v;
         }
+        giveInstincts(world, s, mind);
         life.derive(s);
         initOrganism(world, s, info.id, x, y, 0, -1, 0, 0);
         life.age[s] = Math.round(life.maturity[s] * (0.6 + rng.next() * 2.5));
@@ -205,6 +208,7 @@ function initOrganism(world: World, s: number, species: number, x: number, y: nu
   L.memY[s] = 0;
   L.sireSp[s] = 0;
   L.mate.fill(0, s * GENES, s * GENES + GENES);
+  L.sireInstinct.fill(0, s * INSTINCTS, s * INSTINCTS + INSTINCTS);
   newMind(world, s);
   L.logK.fill(0, s * LOG, s * LOG + LOG);
   world.ledger.add(L.id[s], motherId, fatherId, species, world.tick);
@@ -620,10 +624,11 @@ function giveBirth(world: World, m: number): void {
   const emax = L.emax[m];
   let n = 1 + Math.round((L.genome[o + Gene.Fertility] / 255) * 5);
   // Many young means each starts small; the mother can only give what she has.
-  let each = (emax * 0.5) / Math.pow(n, 0.85);
+  const gift = 0.5 * (1 + 0.6 * lean(L.instinct[m * INSTINCTS + Instinct.Give]));
+  let each = (emax * gift) / Math.pow(n, 0.85);
   while (n > 0 && (n * each) / 0.85 > L.energy[m] - emax * 0.15) {
     n--;
-    if (n > 0) each = (emax * 0.5) / Math.pow(n, 0.85);
+    if (n > 0) each = (emax * gift) / Math.pow(n, 0.85);
   }
   // Devoted parents breed less often.
   L.cool[m] = Math.min(65535, Math.round(L.lifespan[m] * (0.06 + 0.14 * (L.genome[o + Gene.Care] / 255))));
@@ -662,6 +667,7 @@ function giveBirth(world: World, m: number): void {
       world.census.mutations++;
     }
     if (rng.next() < FREAK_RATE * odds) freak(world, s, species);
+    inheritInstincts(world, s, m, odds);
     L.derive(s);
     initOrganism(world, s, species, L.x[m] + rng.range(-0.6, 0.6), L.y[m] + rng.range(-0.6, 0.6), L.gen[m] + 1, m, L.id[m], L.sireId[m]);
     if (!canRest(world, s, L.x[s], L.y[s])) {
@@ -713,6 +719,7 @@ export function arrive(world: World, genome: number[], cx: number, cy: number, n
   const { life: L, rng } = world;
   const info = newSpecies(world, inventName(() => rng.next()), genome, null);
   info.origin = 'sea';
+  const mind = drawInstincts(world, 90); // raised under other skies, it wants other things
   let put = 0;
   for (let k = 0; k < n * 8 && put < n; k++) {
     const x = cx + rng.range(-7, 7);
@@ -723,6 +730,7 @@ export function arrive(world: World, genome: number[], cx: number, cy: number, n
       const v = genome[g] === 0 ? 0 : genome[g] + Math.round(rng.range(-8, 8));
       L.genome[s * GENES + g] = v < 0 ? 0 : v > 255 ? 255 : v;
     }
+    giveInstincts(world, s, mind);
     L.derive(s);
     initOrganism(world, s, info.id, x, y, 0, -1, 0, 0);
     L.sex[s] = put & 1;
@@ -1155,9 +1163,6 @@ const GENE_LABELS: Record<number, string> = {
 
 // ---------------------------------------------------------------- think ---
 
-/** Share of meat's worth a body must be able to use before it hunts. Below it an animal takes carrion when it finds some, but kills nothing. */
-const HUNTS = 0.42;
-
 function think(world: World, s: number): void {
   const L = world.life;
   const { stat, size, cache, rng } = world;
@@ -1188,13 +1193,13 @@ function think(world: World, s: number): void {
   const meat = L.meatEff[s];
   const plant = L.plantEff[s];
   const teamed = L.know[s * TECHS + Tech.Pack] > 0;
-  const wantPrey = meat > HUNTS && L.rest[s] === 0 && ef < (plant < 0.3 ? 0.7 : 0.5);
+  const wantPrey = L.hunts[s] === 1 && L.rest[s] === 0 && ef < (plant < 0.3 ? 0.7 : 0.5);
   // A team takes on what none of them could alone.
   const preyLimit = mass * (0.6 + 1.2 * aggr) * (teamed ? 1.7 : 1);
   const cold = stat.baseTemp[i] + cache.tOffset < -2;
   const pref = L.prefer[s];
   const female = L.sex[s] === 0;
-  const fertile = adult && female && L.gest[s] === 0 && L.cool[s] === 0 && ef > 0.72 && L.health[s] > 50;
+  const fertile = adult && female && L.gest[s] === 0 && L.cool[s] === 0 && ef > breedsAt(L, s) && L.health[s] > 50;
 
   // ---- Look around ----
   let threat = -1;
@@ -1248,7 +1253,7 @@ function think(world: World, s: number): void {
           ky += dy;
           if (fertile && L.sex[t] === 1 && d2 < mateD && suits(L, s, t) && canEnter(world, s, L.x[t], L.y[t]) && L.age[t] >= L.maturity[t] && L.cool[t] === 0 && L.energy[t] > L.emax[t] * 0.4) {
             mate = t;
-            mateD = d2 * (1 - 0.4 * (L.genome[t * GENES + Gene.Glow] / 255)) * (1.3 - 0.35 * (L.genome[t * GENES + Gene.Crest] / 255) - 0.5 * (L.rank[t] / 255)); // a shining, crested or winning suitor seems nearer
+            mateD = d2 * (1 - habit(world, t, Way.Charm, i)) * (1 - 0.4 * (L.genome[t * GENES + Gene.Glow] / 255)) * (1.3 - 0.35 * (L.genome[t * GENES + Gene.Crest] / 255) - 0.5 * (L.rank[t] / 255)); // a shining, crested or winning suitor seems nearer
           }
           // Parasites pass between close neighbours.
           if (d2 < 2.25 && L.parasites[t] > L.parasites[s] + 20 && rng.next() < 0.03) L.parasites[s] += 5;
@@ -1262,7 +1267,7 @@ function think(world: World, s: number): void {
             }
           }
           // A hunter on the chase is alarming from afar; one merely passing by only when close.
-          if (L.meatEff[t] > HUNTS && L.mass[t] * (0.6 + 1.2 * (L.genome[t * GENES + Gene.Aggression] / 255)) >= mass) {
+          if (L.hunts[t] && L.mass[t] * (0.6 + 1.2 * (L.genome[t * GENES + Gene.Aggression] / 255)) >= mass) {
             const alarm = L.act[t] === Act.Hunt ? d2 : d2 * 4;
             // Hunters that cannot follow it into the water are no threat there.
             if (alarm < threatD && (!afloat || canEnter(world, t, x, y))) {
@@ -1293,7 +1298,7 @@ function think(world: World, s: number): void {
   // Desperate animals take risks: thirst and hunger shrink the distance at which they bolt.
   const desperate = L.water[s] < 22 || ef < 0.25;
   // A creature that has survived an attack keeps its distance for a long time afterwards.
-  const caution = sense * (0.35 + 0.65 * (g[o + Gene.Caution] / 255)) * (1.3 - 0.6 * (L.bold[s] / 255)) * (1 + 0.7 * (L.wary[s] / 255)) * (desperate ? 0.35 : 1);
+  const caution = sense * (0.35 + 0.65 * (g[o + Gene.Caution] / 255)) * (1.3 - 0.6 * (L.bold[s] / 255)) * (1 + 0.7 * (L.wary[s] / 255)) * (desperate ? 0.35 : 1) * Math.exp((L.instinct[s * INSTINCTS + Instinct.Flee] - 128) / 100);
   if (threat >= 0 && threatD < caution * caution) {
     const ddx = L.x[threat] - x;
     const ddy = L.y[threat] - y;
@@ -1844,6 +1849,7 @@ export function lifeStep(world: World): void {
   if (tick % 48 === 0) refreshMaps(world, false);
 
   if (L.mindless) awaken(world);
+  if (L.tame) loosen(world);
   const hourly = tick % 6 === 0;
   const count = L.count;
   for (let s = 0; s < count; s++) {
@@ -1859,11 +1865,15 @@ export function lifeStep(world: World): void {
     const local = spells.length ? spellTemp(spells, L.x[s], L.y[s]) : 0;
     const temp = stat.baseTemp[i] + tOff + local;
     // Comfort is judged on the day's average temperature; nights and noons are ridden out.
-    const off = Math.abs(stat.baseTemp[i] + tSeason + local - (-5 + 40 * (g[o + Gene.Thermal] / 255))) - 10 - 3 * L.genome[o + Gene.Wing] / 255 - (8 * L.genome[o + Gene.Sail]) / 255; // …and feathers keep the warmth in
+    const kept = L.custom[s * CUSTOMS] !== 0 || L.custom[s * CUSTOMS + 1] !== 0;
+    if (kept) habits(world, s, i, KEPT);
+    const ways = kept ? KEPT : NO_WAYS;
+    const off = Math.abs(stat.baseTemp[i] + tSeason + local - (-5 + 40 * (g[o + Gene.Thermal] / 255))) - 10 - 3 * L.genome[o + Gene.Wing] / 255 - (8 * L.genome[o + Gene.Sail]) / 255 - 20 * ways[Way.Weather]; // …and feathers keep the warmth in
     let burn = L.basal[s] * (young ? 0.6 : 1) * (1 + L.parasites[s] * 0.003) * (L.act[s] === Act.Rest ? 0.75 : 1);
     if (off > 0) burn += L.basal[s] * off * 0.1; // shivering or panting
+    burn *= 1 - ways[Way.Spare];
     L.energy[s] -= burn;
-    L.water[s] -= 0.25 * (1.3 - 0.8 * (g[o + Gene.Thrift] / 255)) * (temp > 20 ? 1 + (temp - 20) * 0.04 : 1);
+    L.water[s] -= 0.25 * (1 - ways[Way.Water]) * (1.3 - 0.8 * (g[o + Gene.Thrift] / 255)) * (temp > 20 ? 1 + (temp - 20) * 0.04 : 1);
 
     let cause = -1;
     let hp = L.health[s];
@@ -1915,7 +1925,7 @@ export function lifeStep(world: World): void {
       hp -= 0.05;
       if (cause < 0) cause = Death.Disease;
     }
-    if (cause < 0 && hp < 100 && L.energy[s] > emax * 0.5 && L.water[s] > 30) hp += 0.05;
+    if (cause < 0 && hp < 100 && L.energy[s] > emax * 0.5 && L.water[s] > 30) hp += 0.05 * (1 + 2 * ways[Way.Heal]);
     if (hp <= 0) {
       kill(world, s, cause < 0 ? Death.Disease : (cause as Death), true);
       continue;
@@ -1932,7 +1942,8 @@ export function lifeStep(world: World): void {
     if ((L.age[s] + s) % TICKS_PER_DAY === 0 && L.parasites[s] > 0) {
       const p = L.parasites[s];
       L.energy[s] = Math.max(0, L.energy[s] - (p / 255) * 0.06 * emax);
-      if (L.health[s] > 80 && L.energy[s] > emax * 0.7) L.parasites[s] = p > 3 ? p - 3 : 0; // a well-fed body fights them off
+      if (ways[Way.Clean] !== 0) L.parasites[s] = Math.max(1, Math.min(255, Math.round(p - 20 * ways[Way.Clean])));
+      else if (L.health[s] > 80 && L.energy[s] > emax * 0.7) L.parasites[s] = p > 3 ? p - 3 : 0; // a well-fed body fights them off
       else if (p < 255 && rng.next() < 0.4) L.parasites[s] = p + 1;
     }
     if (L.age[s] === L.maturity[s]) note(world, s, LifeNote.Grown);
@@ -1941,6 +1952,8 @@ export function lifeStep(world: World): void {
       L.goodV.fill(0, s * PLACES, s * PLACES + PLACES); // this country has failed it
     }
     if ((L.age[s] + s) % TICKS_PER_DAY === 0 && L.wary[s] > 0) L.wary[s] = L.wary[s] > 4 ? L.wary[s] - 4 : 0; // fear fades
+    // Once a day a curious mind, or a needy one, may do something its own way for the first time.
+    if ((L.age[s] + s) % TICKS_PER_DAY === 0 && rng.next() < 7e-6 * (0.2 + L.curious[s] / 100) * (L.energy[s] < emax * 0.45 ? 3 : 1) * (world.spells.length ? insightAt(world, L.x[s], L.y[s]) : 1)) invent(world, s);
 
     // ---- Mind ----
     // Attention goes where it is needed: those in danger or in pursuit look about every other tick, those feeding or resting less often.
@@ -1971,7 +1984,7 @@ export function lifeStep(world: World): void {
         world.watch.society.treks++;
         if (r === 1) {
           const v = world.vegetation[(L.y[s] | 0) * size + (L.x[s] | 0)];
-          const good = L.meatEff[s] > 0.42 ? cache.preyMap[((L.y[s] | 0) >> 4) * cache.blocks + ((L.x[s] | 0) >> 4)] > 1 : v > 60;
+          const good = L.hunts[s] ? cache.preyMap[((L.y[s] | 0) >> 4) * cache.blocks + ((L.x[s] | 0) >> 4)] > 1 : v > 60;
           if (good) {
             favour(L, s, L.x[s], L.y[s], 60);
             shift(L.bold, s, 4);
@@ -2108,7 +2121,7 @@ export function lifeStep(world: World): void {
           // Practice makes a better forager: picking the best shoots, wasting less.
           // Grubs, eggs and insects turn up among the plants, most of all on rich soil, for those able to digest them.
           const grubs = isDeep(world, j) ? 0 : (0.8 * L.meatEff[s] * world.soil[j]) / 255;
-          L.energy[s] += bite * VEG_ENERGY * (L.plantEff[s] + grubs) * (0.85 + 0.3 * (L.forage[s] / 255));
+          L.energy[s] += bite * VEG_ENERGY * (L.plantEff[s] + grubs) * (0.85 + 0.3 * (L.forage[s] / 255)) * (1 + ways[Way.Feed]);
           if (L.forage[s] < 255 && rng.next() < 0.004 + 0.03 * (g[o + Gene.Learning] / 255)) L.forage[s]++;
           if (L.energy[s] > emax) L.energy[s] = emax;
           // Fresh greens carry water.
@@ -2194,6 +2207,7 @@ export function lifeStep(world: World): void {
         let p = 0.25 + 0.35 * ((L.mass[s] * (1 + 0.6 * fang) * (1 + 0.3 * pack * skill(L, s, Tech.Pack))) / L.mass[t] - 0.6);
         p = p < 0.08 ? 0.08 : p > 0.75 ? 0.75 : p;
         p *= sprung ? 1.15 + 0.35 * skill(L, s, Tech.Ambush) : 1 - 0.6 * (world.vegetation[ti] / 255);
+        p *= 1 - habit(world, t, Way.Hide, ti);
         p *= 0.75 + 0.5 * contrast(world, t, ti, stat.baseTemp[ti] + tSeason < -2);
         // Hunters mostly take the young, the old, the weak and the sick; a fit adult usually gets away.
         if (L.age[t] < L.maturity[t]) p *= 1.2;
@@ -2310,6 +2324,7 @@ export function lifeStep(world: World): void {
         // Conception: she carries his genes until the birth.
         L.gest[s] = Math.min(65535, Math.max(Math.round(L.maturity[s] * 0.5), Math.round(L.lifespan[s] * 0.08)));
         L.mate.set(L.genome.subarray(t * GENES, t * GENES + GENES), o);
+        L.sireInstinct.set(L.instinct.subarray(t * INSTINCTS, t * INSTINCTS + INSTINCTS), s * INSTINCTS);
         L.sireId[s] = L.id[t];
         L.sireSp[s] = L.species[t];
         bond(world, s, t, 30);
@@ -2439,6 +2454,23 @@ function craft(world: World, s: number, pace: number): void {
 }
 
 /** Animals from a world saved before minds: each is given its character, and the ledger opens with them. */
+const KEPT = new Float32Array(8);
+
+/** Animals from before instincts were inherited: each kind sets out from somewhere near neutral, in its own direction. */
+function loosen(world: World): void {
+  const L = world.life;
+  const kinds = new Map<number, number[]>();
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] === 0) continue;
+    let mind = kinds.get(L.species[s]);
+    if (!mind) kinds.set(L.species[s], (mind = drawInstincts(world, 40)));
+    giveInstincts(world, s, mind);
+    if (L.gest[s] > 0) L.sireInstinct.set(L.instinct.subarray(s * INSTINCTS, (s + 1) * INSTINCTS), s * INSTINCTS);
+    L.derive(s);
+  }
+  L.tame = false;
+}
+
 function awaken(world: World): void {
   const L = world.life;
   for (let s = 0; s < L.count; s++) {

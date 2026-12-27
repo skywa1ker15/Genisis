@@ -10,7 +10,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { ACT_NAMES, BIOMES, BONDS, DEATH_NAMES, FLOW_CELLS, decodeSnapshot, describeGenome, biomeAt, regionName, speciesStats, visibleAct, type Craft, type Landform, type Watch, type World } from '@genesis/engine';
+import { ACT_NAMES, BIOMES, BONDS, DEATH_NAMES, FLOW_CELLS, decodeSnapshot, describeGenome, biomeAt, regionName, speciesStats, visibleAct, describeCustom, CUSTOMS, INSTINCTS, INSTINCT_NAMES, STRIKES, STRIKE_NAMES, type Custom, type Strike, type Craft, type Landform, type Watch, type World } from '@genesis/engine';
 
 export interface SpeciesFile {
   tick: number;
@@ -131,10 +131,64 @@ export interface ObservatoryFile {
     kinds: number[][];
     leaders: { id: number; species: number; followers: number; x: number; y: number; where: string }[];
   } | null;
+  /** The world's own dice: how many times likelier than at the founding each upheaval is now, and how strongly one brings on another. */
+  wild: { odds: [kind: string, name: string, times: number][]; links: [from: string, to: string, chance: number][] } | null;
+  customs: { invented: number; changed: number; keepers: number; live: CustomRow[]; past: CustomRow[] };
+  /** Mean inherited leanings (-100..100, 0 neutral) of the most numerous kinds, in the order of `names`; null before instincts were inherited. */
+  instincts: { names: readonly string[]; all: number[]; kinds: [species: number, values: number[]][] } | null;
   /** What the living are doing: [activity, animals]. */
   acts: [string, number][];
   /** Square maps of side × side bytes, row by row from the north-west, base64. */
   maps: { side: number; biomes: readonly string[]; habitat: string; vegetation: string; moisture: string; soil: string; animals: string };
+}
+
+export interface CustomRow {
+  name: string;
+  what: string;
+  parent: string | null;
+  depth: number;
+  firstTick: number;
+  species: number;
+  holders: number;
+  peak: number;
+  taught: number;
+  by: [number, number][];
+  lostTick: number | null;
+}
+const CUSTOMS_KEPT = 18;
+const customRow = (c: Custom): CustomRow => ({ name: c.name, what: describeCustom(c), parent: c.parent, depth: c.depth, firstTick: c.firstTick, species: c.species, holders: c.holders, peak: c.peak, taught: c.taught, by: c.by.slice(0, 4), lostTick: c.lostTick ?? null });
+
+function wildNow(world: World): ObservatoryFile['wild'] {
+  const d = world.climate.dice;
+  if (!d) return null;
+  return {
+    odds: STRIKES.filter((k) => k !== 'legend').map((k): [string, string, number] => [k, STRIKE_NAMES[k], Math.round(Math.exp(d.odds[k] ?? 0) * 100) / 100]).sort((a, b) => b[2] - a[2]),
+    links: Object.entries(d.links).map(([key, p]): [string, string, number] => { const [a, b] = key.split('>') as [Strike, Strike]; return [STRIKE_NAMES[a], STRIKE_NAMES[b], p]; }).filter((l) => l[2] >= 0.1).sort((a, b) => b[2] - a[2]).slice(0, 10),
+  };
+}
+function customsNow(world: World): ObservatoryFile['customs'] {
+  const { life: L, customs } = world;
+  let keepers = 0;
+  for (let s = 0; s < L.count; s++) if (L.id[s] && (L.custom[s * CUSTOMS] || L.custom[s * CUSTOMS + 1])) keepers++;
+  const live = customs.live.filter((c): c is Custom => c !== null && c.holders > 0).sort((a, b) => b.holders - a.holders);
+  return { invented: customs.invented, changed: customs.changed, keepers, live: live.slice(0, CUSTOMS_KEPT).map(customRow), past: customs.past.slice(-8).reverse().map(customRow) };
+}
+function instinctsNow(world: World): ObservatoryFile['instincts'] {
+  const L = world.life;
+  if (L.tame) return null;
+  const sums = new Map<number, { n: number; v: Float64Array }>();
+  const all = { n: 0, v: new Float64Array(INSTINCTS) };
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] === 0) continue;
+    let k = sums.get(L.species[s]);
+    if (!k) sums.set(L.species[s], (k = { n: 0, v: new Float64Array(INSTINCTS) }));
+    for (const q of [k, all]) {
+      q.n++;
+      for (let g = 0; g < INSTINCTS; g++) q.v[g] += L.instinct[s * INSTINCTS + g];
+    }
+  }
+  const mean = (q: { n: number; v: Float64Array }) => Array.from(q.v, (v) => Math.round(((v / Math.max(1, q.n) - 128) / 128) * 100));
+  return { names: INSTINCT_NAMES, all: mean(all), kinds: [...sums].sort((a, b) => b[1].n - a[1].n).slice(0, 12).map(([sp, q]) => [sp, mean(q)]) };
 }
 
 const top = <T extends number[]>(rows: T[], keep: number) => {
@@ -253,6 +307,9 @@ export function observatoryFile(world: World): ObservatoryFile {
     societies: watch.societies,
     land: watch.land,
     minds: mindsNow(world),
+    wild: wildNow(world),
+    customs: customsNow(world),
+    instincts: instinctsNow(world),
     acts: [...acts].sort((a, b) => b[1] - a[1]),
     maps: smallMaps(world),
   };

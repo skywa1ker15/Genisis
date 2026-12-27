@@ -146,6 +146,9 @@ export const ACT_NAMES = ['Idle', 'Wandering', 'Grazing', 'Searching for food', 
 export const PLACES = 3;
 export const BONDS = 4;
 export const TECHS = 8;
+/** Inherited leanings of one animal (see Instinct), and customs it can keep at a time (see customs.ts). */
+export const INSTINCTS = 28;
+export const CUSTOMS = 2;
 export const LOG = 10;
 
 export const enum Death {
@@ -236,6 +239,12 @@ const FIELDS = {
   young: [Uint16Array, 1],
   /** The region it was last counted in, plus one (see observatory.ts). */
   region: [Uint16Array, 1],
+  // ---- Schema 8 ----
+  /** Inherited leanings that decide how it weighs one need against another (see mind.ts); 128 is neutral. And those of the father of the young she carries. */
+  instinct: [Uint8Array, INSTINCTS],
+  sireInstinct: [Uint8Array, INSTINCTS],
+  /** The customs it keeps (see customs.ts), by number; 0 is none. */
+  custom: [Uint16Array, CUSTOMS],
   genome: [Uint8Array, GENES],
   mate: [Uint8Array, GENES],
 } as const;
@@ -249,7 +258,28 @@ type FieldName = keyof typeof FIELDS;
 export const LIFE_LOG_FIELDS = Object.keys(LOG_FIELDS) as (keyof typeof LOG_FIELDS)[];
 /** Fields a checkpoint from before minds existed does not have. */
 const MIND_FROM = 'bold';
+/** …and those one from before instincts could evolve does not have. */
+const WILD: readonly string[] = ['instinct', 'sireInstinct', 'custom'];
 export const LIFE_FIELDS = Object.keys(FIELDS) as FieldName[];
+
+/**
+ * Inherited leanings. The first 24 bend how strongly each of eight needs (in the order of `Goal`) pulls: three for
+ * each, namely always, the more so when hungry, and the more so in the dark. The last four bend rules of life.
+ */
+export const enum Instinct {
+  /** How much of a meat-eater's body it takes before it turns to killing. */
+  Kill = 24,
+  /** How far off it takes fright. */
+  Flee = 25,
+  /** How well fed she must be to breed: high waits for plenty. */
+  Wait = 26,
+  /** How much she puts into each young. */
+  Give = 27,
+}
+/** -1 .. 1. */
+export const lean = (v: number): number => (v - 128) / 128;
+/** Share of meat's worth a body must be able to use before an animal of neutral instincts hunts. Below it, it takes carrion when it finds some, but kills nothing. */
+const HUNTS = 0.42;
 
 type AnyArray = Uint8Array | Uint16Array | Uint32Array | Int32Array | Float32Array;
 
@@ -261,6 +291,8 @@ export class Life {
   free: number[] = [];
   /** Loaded from a checkpoint made before animals had minds: they are given their personalities at the next tick. */
   mindless = false;
+  /** Loaded from a checkpoint made before instincts were inherited: likewise. */
+  tame = false;
 
   id!: Uint32Array;
   species!: Uint32Array;
@@ -325,6 +357,9 @@ export class Life {
   strain!: Uint8Array;
   young!: Uint16Array;
   region!: Uint16Array;
+  instinct!: Uint8Array;
+  sireInstinct!: Uint8Array;
+  custom!: Uint16Array;
   logT!: Uint32Array;
   logK!: Uint8Array;
   logA!: Uint32Array;
@@ -349,6 +384,8 @@ export class Life {
   reach!: Float32Array;
   lifespan!: Uint32Array;
   maturity!: Uint32Array;
+  /** Whether it kills to eat: its body must be able to live on flesh, and how able is enough depends on its instincts. */
+  hunts!: Uint8Array;
   next!: Int32Array; // spatial-hash chain
 
   constructor(cap = 4096) {
@@ -375,6 +412,9 @@ export class Life {
       if (self[name]) arr.set(self[name] as Uint32Array);
       self[name] = arr;
     }
+    const hunts = new Uint8Array(cap);
+    if (this.hunts) hunts.set(this.hunts);
+    this.hunts = hunts;
     // The hash chain must survive growth: the population can outgrow its arrays in the middle of a tick.
     const next = new Int32Array(cap);
     if (this.next) next.set(this.next);
@@ -429,6 +469,7 @@ export class Life {
     // Bigger guts get more out of coarse plants.
     this.plantEff[s] = Math.max(0, 1 - 1.15 * Math.pow(diet, 1.15)) * Math.min(1, 0.82 + 0.1 * m) * (1 - 0.3 * wing); // …and a flyer cannot carry one
     this.meatEff[s] = Math.max(0, Math.min(1, 1.25 * Math.pow(diet, 0.8) - 0.1)) * 0.9; // a little flesh is easy to digest; living on it takes a specialist
+    this.hunts[s] = this.meatEff[s] > HUNTS - 0.32 * lean(this.instinct[s * INSTINCTS + Instinct.Kill]) ? 1 : 0;
     this.emax[s] = 100 * m;
     // Kleiber-style scaling, plus the running costs of speed, senses, water economy, brains, armour and limbs.
     this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift) + 0.1 * u(Gene.Learning) + 0.14 * armor + 0.1 * swim + 0.22 * wing + 0.2 * neck + 0.09 * horn + 0.1 * venom + 0.05 * glow + 0.05 * sail);
@@ -464,6 +505,11 @@ export class Life {
     const self = life as unknown as Record<string, AnyArray>;
     const minds = get(`life.${MIND_FROM}`) !== undefined;
     life.mindless = !minds;
+    life.tame = get('life.instinct') === undefined;
+    if (life.tame) {
+      life.instinct.fill(128);
+      life.sireInstinct.fill(128);
+    }
     const known = Object.keys(FIELDS);
     const mind = new Set(known.slice(known.indexOf(MIND_FROM), known.indexOf('genome')));
     for (const name of LIFE_LOG_FIELDS) {
@@ -471,7 +517,7 @@ export class Life {
       if (bytes) new Uint8Array(self[name].buffer).set(bytes);
     }
     for (const name of LIFE_FIELDS) {
-      if (!minds && mind.has(name)) continue;
+      if ((!minds && mind.has(name)) || (life.tame && WILD.includes(name))) continue;
       const [Ctor, per] = FIELDS[name];
       const bytes = get(`life.${name}`);
       const want = count * per * Ctor.BYTES_PER_ELEMENT;
