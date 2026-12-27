@@ -393,7 +393,7 @@ export function upheavalDaily(world: World): void {
     // Anything from a valley for a few days to half the world for a season.
     begin('anomaly', land(), 50 + 420 * rng.next() ** 2, Math.round((3 + 110 * rng.next() ** 3) * TICKS_PER_DAY), (s) => `${s.power > 0.75 ? 'Something nobody can explain engulfs' : s.power > 0.4 ? 'Something nobody can explain settles over' : 'Something odd stirs in'} the ${place(world, s.x, s.y)}, the ${s.name}: ${describeFx(fx)}`, { fx, vx: rng.range(-0.5, 0.5), vy: rng.range(-0.5, 0.5) });
   }
-  for (const [k, after] of caused) if (world.events[k]) world.events[k].detail.causes = [`It was set off by the ${STRIKE_NAMES[after]} before it, as can happen in these years`];
+  for (const [k, after] of caused) if (world.events[k]) world.events[k].detail.causes = [`One of the recent ${STRIKE_NAMES[after]} set it off, as can happen in these years`];
 }
 
 function passed(world: World, s: Spell): void {

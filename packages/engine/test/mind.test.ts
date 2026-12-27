@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  Act, BONDS, GENES, LOG, TECHS, TICKS_PER_DAY, attachAnnals, bond, bondOf, choose, createWorld, decodeSnapshot, describeMind, discover, dread, encodeAnnals, encodeSnapshot,
+  Act, BONDS, GENES, INSTINCTS, LOG, TECHS, TICKS_PER_DAY, attachAnnals, bond, bondOf, choose, createWorld, decodeSnapshot, describeMind, discover, dread, encodeAnnals, encodeSnapshot,
   fear, lifeStory, newMind, step, watchOther, type World,
 } from '../src/index.ts';
 
@@ -33,6 +33,8 @@ describe('minds', () => {
     const w = world();
     const L = w.life;
     const s = living(w)[0];
+    L.instinct.fill(128, s * INSTINCTS, (s + 1) * INSTINCTS); // character alone: no inherited leanings, and nobody to follow
+    L.leaderId[s] = 0;
     const share = (warm: number, curious: number) => {
       L.warmth[s] = warm;
       L.curious[s] = L.bold[s] = curious;

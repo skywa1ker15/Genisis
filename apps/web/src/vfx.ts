@@ -497,8 +497,8 @@ void main() {
   } else if (vKind == 9) {
     // Something without a name: a slow shimmer whose colours never settle.
     float n2 = texture2D(tNoise, p * 0.008 + uTime * vec2(-0.003, 0.004) + n1 * 0.12).g;
-    float hue = texture2D(tNoise, p * 0.0024 - uTime * 0.0012).b * 3.0 + uTime * 0.03;
-    a = smoothstep(0.38, 0.70, n2) * 0.34;
+    float hue = texture2D(tNoise, p * 0.0024 - uTime * 0.0012).b * 0.9 + uTime * 0.03;
+    a = 0.16 + smoothstep(0.34, 0.62, n2) * 0.5;
     col = (0.55 + 0.45 * cos(6.2832 * (hue + vec3(0.0, 0.36, 0.62)))) * (0.35 + 0.65 * light);
   } else {
     // Bloom: pollen hanging in sunlit drifts.
