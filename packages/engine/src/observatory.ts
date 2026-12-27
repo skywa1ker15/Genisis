@@ -283,9 +283,13 @@ function look(world: World): void {
     const low = past.reduce((a, b) => (b.pop < a.pop ? b : a));
     const name = nameOf(world, sp);
     const at = { refKind: 'species' as const, refId: sp, x: now.x, y: now.y };
-    if (high.pop >= 400 && now.pop < high.pop * 0.5) {
+    // Animals are sometimes counted afresh with a near-identical kind. That is bookkeeping, not news: only what births and deaths account for is told.
+    const since = (from: Reading) => list.slice(list.indexOf(from) + 1);
+    const died = since(high).reduce((a, r) => a + r.deaths.reduce((x, y) => x + y, 0) - r.births, 0);
+    const grew = since(low).reduce((a, r) => a + r.births - r.deaths.reduce((x, y) => x + y, 0), 0);
+    if (high.pop >= 400 && now.pop < high.pop * 0.5 && died > (high.pop - now.pop) * 0.5) {
       tell(world, `crash${sp}`, { type: 'collapse', significance: high.pop >= 2500 ? 5 : 4, title: `The ${name} collapse from ${num(high.pop)} to ${num(now.pop)} in ${num((now.tick - high.tick) / TICKS_PER_DAY)} days`, detail: { species: sp, from: high.pop, to: now.pop, causes: whyFewer(world, sp, list, high) }, ...at });
-    } else if (now.pop >= 700 && now.pop > low.pop * 2.2) {
+    } else if (now.pop >= 700 && now.pop > low.pop * 2.2 && grew > (now.pop - low.pop) * 0.5) {
       const sea = world.species.find((q) => q.id === sp)?.origin === 'sea';
       tell(world, `boom${sp}`, { type: sea ? 'invasion' : 'explosion', significance: now.pop >= 4000 || sea ? 5 : 4, title: sea ? `Invaders from the sea overrun the island: the ${name} number ${num(now.pop)}` : `The ${name} explode from ${num(low.pop)} to ${num(now.pop)} in ${num((now.tick - low.tick) / TICKS_PER_DAY)} days`, detail: { species: sp, from: low.pop, to: now.pop, causes: whyMore(world, sp, list, low) }, ...at });
     }
@@ -307,7 +311,7 @@ const nameOf = (world: World, sp: number) => world.species.find((q) => q.id === 
 
 /** Upheavals that have touched the world since a moment, as causes. */
 function weather(world: World, since: number): string[] {
-  return world.spells.filter((s) => s.startTick >= since - TICKS_PER_DAY * 20 && s.power > 0.4 && s.kind !== 'exodus' && s.kind !== 'bloom').slice(0, 2).map((s) => `A ${s.kind === 'redtide' ? 'red tide' : s.kind === 'swarm' ? 'locust swarm' : s.kind === 'winter' ? 'impact winter' : s.kind} is under way${s.killed ? ` (${num(s.killed)} dead of it)` : ''}`);
+  return world.spells.filter((s) => s.startTick >= since - TICKS_PER_DAY * 20 && s.power > 0.4 && s.kind !== 'exodus' && s.kind !== 'bloom').filter((s, k, all) => all.findIndex((o) => o.kind === s.kind) === k).slice(0, 2).map((s) => `A ${s.kind === 'redtide' ? 'red tide' : s.kind === 'swarm' ? 'locust swarm' : s.kind === 'winter' ? 'impact winter' : s.kind} is under way${s.killed ? ` (${num(s.killed)} dead of it)` : ''}`);
 }
 
 function whyFewer(world: World, sp: number, list: Reading[], from: Reading): string[] {
@@ -319,7 +323,7 @@ function whyFewer(world: World, sp: number, list: Reading[], from: Reading): str
   const out: string[] = [];
   const order = deaths.map((n, k) => ({ n, k })).sort((a, b) => b.n - a.n);
   if (all) out.push(`${pct(order[0].n, all)} of ${num(all)} deaths were from ${DEATH_NAMES[order[0].k]}${order[1].n > all * 0.2 ? `, ${pct(order[1].n, all)} from ${DEATH_NAMES[order[1].k]}` : ''}`);
-  out.push(`Only ${num(born)} were born meanwhile`);
+  out.push(`Only ${num(born)} ${born === 1 ? 'was' : 'were'} born meanwhile`);
   if (order.slice(0, 2).some((o) => DEATH_NAMES[o.k] === 'predation')) {
     const eaters = [...world.watch.web, ...world.watch.lastWeb].filter((e) => e[1] === sp).sort((a, b) => b[2] - a[2]);
     if (eaters.length) out.push(`The ${nameOf(world, eaters[0][0])} hunted them most`);
