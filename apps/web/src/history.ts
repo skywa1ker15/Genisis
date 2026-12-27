@@ -615,7 +615,7 @@ function viewDay(main: HTMLElement): void {
         el('div', '', el('h3', '', r.span > 1 ? `How they died over ${r.span} days` : 'How they died'), causeRows.length ? el('div', 'bars', ...causeRows.map(([c, n]) => el('div', 'bar-row', el('span', '', cap(c)), hbar(n / Math.max(1, r.deaths), HUES[index.deathCauses.indexOf(c) % HUES.length]), el('b', '', int(n))))) : el('p', 'note', 'No creature died.')),
         el('div', '', el('h3', '', 'Creatures by what they eat'), el('div', 'bars', ...DIETS.map((name, k) => el('div', 'bar-row', el('span', '', name), hbar(r.diet[k] / Math.max(1, r.pop), [HUES[5], HUES[3], HUES[7]][k]), el('b', '', int(r.diet[k])))))),
       ),
-      el('div', 'kvs', kv('Copying errors in newborns', int(r.mutations)), kv('Hybrid births', int(r.hybrids)), kv('Kills by hunters', int(r.kills)), kv('Diversity (Shannon)', r.diversity.toFixed(2)), kv('Kinds that arose', r.arose.length ? r.arose.map(nameOf).join(', ') : 'none'), kv('Kinds that died out', r.lost.length ? r.lost.map(nameOf).join(', ') : 'none')),
+      el('div', 'kvs', kv('Copying errors in newborns', int(r.mutations)), kv('Hybrid births', int(r.hybrids)), ...(r.arrived ? [kv('Washed ashore', int(r.arrived))] : []), kv('Kills by hunters', int(r.kills)), kv('Diversity (Shannon)', r.diversity.toFixed(2)), kv('Kinds that arose', r.arose.length ? r.arose.map(nameOf).join(', ') : 'none'), kv('Kinds that died out', r.lost.length ? r.lost.map(nameOf).join(', ') : 'none')),
     ),
   );
 

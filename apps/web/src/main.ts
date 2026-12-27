@@ -10,6 +10,7 @@ import {
   createWorld,
   decodeReplay,
   describeCell,
+  lavaGlow,
   describeOrganism,
   dietWord,
   formatWorldDate,
@@ -17,6 +18,7 @@ import {
   step,
   worldDate,
   type Replay,
+  type Spell,
   type SpeciesStats,
   type StaticWorld,
   type World,
@@ -81,6 +83,9 @@ let followSlot = -1;
 let lifeFocus: number | null = null;
 let memberCursor = 0;
 let activeTab = 'world';
+/** What the row of chips last showed, so it is rebuilt only when something changes. */
+let nowKey = '';
+let nowOpen = '';
 let pollTimer = 0;
 
 const gate = $('gate');
@@ -218,6 +223,7 @@ async function loadLiveWorld(first: boolean): Promise<void> {
     })
     .catch(() => {});
   void refreshJournalBadge();
+  void showAway();
   window.clearInterval(pollTimer);
   pollTimer = window.setInterval(() => void poll(), 5 * 60_000);
 }
@@ -295,6 +301,154 @@ function renderHud(): void {
   if (world.fires.length) bits.push(`${world.fires.length} wildfire${world.fires.length > 1 ? 's' : ''}`);
   $('world-sub').textContent = bits.join(' · ');
   $('daylight-btn').setAttribute('aria-pressed', String(daylight));
+  renderNow(playing ? playback!.tick : world.tick);
+}
+
+// ---------------------------------------------------------- happening now ---
+interface Happening {
+  key: string;
+  icon: string;
+  name: string;
+  fact: string;
+  /** Where to look, and how wide it is; nothing for what is everywhere at once. */
+  at?: () => { x: number; y: number };
+  reach?: number;
+}
+
+const SPELLS: Record<Spell['kind'], { name: (s: Spell) => string; fact: string; local: boolean }> = {
+  hurricane: { name: (s) => `Hurricane ${s.name}`, fact: 'Fells trees and drenches the land as it crosses. The eye is calm.', local: true },
+  blizzard: { name: () => 'Blizzard', fact: 'Driven snow, and far colder than the season.', local: true },
+  heatwave: { name: () => 'Heatwave', fact: 'Far hotter than the season, and the ground is drying out.', local: true },
+  deluge: { name: () => 'Floods', fact: 'Low ground beside the rivers is under water.', local: true },
+  thunder: { name: () => 'Dry lightning', fact: 'Little rain, many bolts: dry plants can catch fire.', local: true },
+  plague: { name: (s) => `${s.name} plague`, fact: 'Kills one kind and its close relatives. The mist marks where it began.', local: true },
+  blight: { name: () => 'Blight', fact: 'Plants here wither a little more each day.', local: true },
+  bloom: { name: () => 'Great bloom', fact: 'Plants grow fast here and the soil is getting richer.', local: true },
+  winter: { name: () => 'Impact winter', fact: 'Dust dims the sun everywhere: colder, and plants are dying back.', local: false },
+};
+
+function happenings(w: World, tick: number): Happening[] {
+  const out: Happening[] = [];
+  const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+  const running = w.spells.filter((s) => s.startTick <= tick && tick < s.endTick).sort((a, b) => Number(b.kind === 'winter') - Number(a.kind === 'winter') || b.power - a.power);
+  for (const s of running) {
+    const kind = SPELLS[s.kind];
+    const left = Math.max(1, Math.round((s.endTick - tick) / TICKS_PER_DAY));
+    const crater = kind.local ? undefined : w.scars.filter((c) => c.kind === 'crater' && Math.abs(c.tick - s.startTick) <= TICKS_PER_DAY).pop();
+    out.push({
+      key: `s${s.id}`,
+      icon: s.kind === 'winter' ? EVENT_ICONS.meteor : EVENT_ICONS[s.kind],
+      name: kind.name(s),
+      fact: `${kind.fact} ${s.killed ? `${s.killed.toLocaleString()} dead so far. ` : ''}About ${days(left)} left.`,
+      at: kind.local ? () => viewer!.spellAt(s) : crater && (() => crater),
+      reach: kind.local ? s.r : crater?.r,
+    });
+  }
+  const c = w.climate.offset;
+  if (Math.abs(c) >= 1.5) {
+    const cold = c < 0;
+    const deep = Math.abs(c) >= 3.5;
+    const to = w.climate.target;
+    const trend = Math.abs(to - c) < 0.3 ? 'It is holding steady for now.' : `It is still ${to < c ? 'cooling' : 'warming'}.`;
+    out.push({ key: `c${c.toFixed(1)}`, icon: cold ? '🧊' : '☀️', name: `${deep ? (cold ? 'Ice age' : 'Hothouse age') : cold ? 'Cool age' : 'Warm age'} ${cold ? '−' : '+'}${Math.abs(c).toFixed(0)}°`, fact: `The island is ${Math.abs(c).toFixed(1)} °C ${cold ? 'colder' : 'warmer'} than when it was founded. ${trend}` });
+  }
+  if (lavaGlow(w) > 0) out.push({ key: 'lava', icon: EVENT_ICONS.eruption, name: 'Fresh lava', fact: 'The volcano has erupted and its lava has not cooled yet.', at: () => w.stat.volcano, reach: w.stat.volcano.r });
+  return out;
+}
+
+function renderNow(tick: number): void {
+  const list = happenings(world!, tick);
+  const key = list.map((x) => x.key + (x.key === nowOpen ? '*' : '')).join();
+  if (key === nowKey) return;
+  nowKey = key;
+  const box = $('now');
+  const scrolled = box.scrollLeft;
+  box.replaceChildren(
+    ...list.map((x) => {
+      const b = h('button', { type: 'button', class: x.key === nowOpen ? 'on' : '' }, h('span', { 'aria-hidden': 'true' }, x.icon), x.name);
+      b.addEventListener('click', () => showHappening(x));
+      return b;
+    }),
+  );
+  box.hidden = list.length === 0;
+  box.scrollLeft = scrolled;
+}
+
+function showHappening(x: Happening): void {
+  openTab('world');
+  followSlot = -1;
+  viewer?.clearMarker();
+  const at = x.at?.();
+  if (at) viewer?.focus(at.x, at.y, true, x.reach);
+  const close = h('button', { class: 'icon-btn', 'aria-label': 'Close' }, '✕');
+  close.addEventListener('click', () => {
+    $('cell').hidden = true;
+    nowOpen = '';
+    renderHud();
+  });
+  showInCell(h('div', { class: 'cell-top' }, h('div', { class: 'cell-text' }, h('div', { class: 'cell-title' }, `${x.icon} ${x.name}`), h('div', { class: 'cell-fact' }, x.fact)), close));
+  nowOpen = x.key;
+  renderHud();
+}
+
+/** The one card at the bottom of the view; whatever was there before makes way. */
+function showInCell(...content: Node[]): void {
+  $('away').hidden = true;
+  nowOpen = '';
+  $('cell').replaceChildren(...content);
+  $('cell').hidden = false;
+}
+
+// -------------------------------------------------------- while you were away ---
+/** Kinds of event that change the island rather than tally it: these win a place on the card first. */
+const UPHEAVAL = new Set(['eruption', 'meteor', 'earthquake', 'tsunami', 'hurricane', 'blizzard', 'heatwave', 'deluge', 'thunder', 'plague', 'blight', 'bloom', 'climate_shift', 'strangers', 'novelty', 'freak', 'wildfire', 'extinction', 'adaptation', 'islet', 'land_bridge']);
+const awayWeight = (e: EventRow) => e.significance * 10 + (UPHEAVAL.has(e.type) ? 5 : e.type === 'population_decline' ? 0 : 3);
+
+/** The biggest recorded events since the last visit; on a first visit, since the update before this one. */
+async function showAway(): Promise<void> {
+  if (preview || !world) return;
+  try {
+    const [{ events }, newest] = await Promise.all([api.events({ limit: 500, minSig: 4 }), api.events({ limit: 1 })]);
+    const seen = Number(store.get('awaySeen') ?? store.get('lastSeenEvent') ?? 0);
+    let fresh = events.filter((e) => e.id > seen);
+    if (!seen) {
+      const { runs } = await api.runs();
+      const last = runs.filter((r) => r.ticks).sort((a, b) => b.startedAt - a.startedAt)[0];
+      const since = world.tick - (last?.ticks ?? 0);
+      fresh = events.filter((e) => e.simTick > since);
+    }
+    if (newest.events[0]) store.set('awaySeen', String(newest.events[0].id));
+    // No more than two of a kind, so one busy sort of news cannot fill the card.
+    const kinds = new Map<string, number>();
+    const picked: EventRow[] = [];
+    for (const e of fresh.sort((a, b) => awayWeight(b) - awayWeight(a) || b.id - a.id)) {
+      const n = kinds.get(e.type) ?? 0;
+      if (n >= 2) continue;
+      kinds.set(e.type, n + 1);
+      if (picked.push(e) === (innerHeight < 700 ? 3 : 5)) break;
+    }
+    if (!picked.length || !$('cell').hidden) return;
+    picked.sort((a, b) => b.simTick - a.simTick || b.id - a.id);
+    const box = $('away');
+    const close = h('button', { class: 'icon-btn', 'aria-label': 'Dismiss' }, '✕');
+    close.addEventListener('click', () => (box.hidden = true));
+    box.replaceChildren(
+      h('div', { class: 'away-head' }, h('h2', { id: 'away-title' }, seen ? 'While you were away' : 'In the latest update'), close),
+      ...picked.map((e) => {
+        const open = eventAction(e);
+        const row = h(open ? 'button' : 'div', { class: 'away-row' }, h('span', { 'aria-hidden': 'true' }, EVENT_ICONS[e.type] ?? '•'), h('b', { title: e.title }, e.title), open && h('i', { 'aria-hidden': 'true' }, '›'));
+        if (open)
+          row.addEventListener('click', () => {
+            box.hidden = true;
+            open();
+          });
+        return row;
+      }),
+    );
+    box.hidden = false;
+  } catch {
+    /* the card is a courtesy; the journal has everything */
+  }
 }
 
 // ------------------------------------------------------------- inspector ---
@@ -308,7 +462,7 @@ function showCell(x: number, y: number): void {
     viewer?.clearMarker();
   });
   const land = c.water === 'land';
-  $('cell').replaceChildren(
+  showInCell(
     h('div', { class: 'cell-top' }, h('div', {}, h('div', { class: 'cell-title' }, c.burning ? `${c.biome} — burning` : c.biome), h('div', { class: 'cell-sub' }, `The ${c.region} · cell ${c.x}, ${c.y}`)), close),
     h(
       'div',
@@ -321,7 +475,6 @@ function showCell(x: number, y: number): void {
       land && kv('Capacity', pct(c.capacity)),
     ),
   );
-  $('cell').hidden = false;
 }
 
 function meter(label: string, value: number, colour: string): HTMLElement {
@@ -342,10 +495,9 @@ function showOrganism(slot: number, live: boolean): void {
   });
   const info = live ? describeOrganism(world, slot) : null;
   if (!info) {
-    $('cell').replaceChildren(
+    showInCell(
       h('div', { class: 'cell-top' }, h('div', {}, h('div', { class: 'cell-title' }, 'A creature that did not survive'), h('div', { class: 'cell-sub' }, 'It died before the end of this recording, so the live world holds no record of it.')), close),
     );
-    $('cell').hidden = false;
     return;
   }
   const follow = h('button', { class: `mini${followSlot === slot ? ' on' : ''}` }, followSlot === slot ? 'Following' : 'Follow');
@@ -361,7 +513,7 @@ function showOrganism(slot: number, live: boolean): void {
   });
   const state = [info.activity, info.pregnant ? 'carrying young' : '', info.parasites > 25 ? 'parasitised' : ''].filter(Boolean).join(' · ');
   const parents = info.motherId ? `born to #${info.motherId}${info.fatherId ? ` and #${info.fatherId}` : ''}` : 'a founder';
-  $('cell').replaceChildren(
+  showInCell(
     h(
       'div',
       { class: 'cell-top' },
@@ -399,7 +551,6 @@ function showOrganism(slot: number, live: boolean): void {
     ),
     h('div', { class: 'cell-actions' }, follow, species),
   );
-  $('cell').hidden = false;
 }
 
 // ------------------------------------------------------------------ life ---
@@ -462,7 +613,7 @@ async function renderLife(body: HTMLElement): Promise<void> {
   const gone = all.filter((s) => s.population === 0);
   const out: Child[] = [
     STATIC && !preview ? h('a', { class: 'tree-link', href: 'evolution.html' }, h('span', { 'aria-hidden': 'true' }, '🧬'), h('span', {}, h('b', {}, 'Tree of life'), h('small', {}, `All ${all.length} kinds so far, and how each one changed`)), h('span', { class: 'go', 'aria-hidden': 'true' }, '›')) : null,
-    h('p', {}, `${w.life.alive.toLocaleString()} creatures of ${living.length} ${living.length === 1 ? 'kind' : 'kinds'}. Every one is an individual; numbers change only through births and deaths.`),
+    h('p', {}, `${w.life.alive.toLocaleString()} creatures of ${living.length} ${living.length === 1 ? 'kind' : 'kinds'}. Every one is an individual; numbers change only through births, deaths and the rare castaway.`),
   ];
   const cards = new Map<number, HTMLElement>();
   const PLAN_LABELS: Record<number, string> = { [Gene.Swim]: 'Swimming', [Gene.Wing]: 'Wings', [Gene.Neck]: 'Neck' };
@@ -625,6 +776,9 @@ function openTab(tab: string): void {
     return;
   }
   $('cell').hidden = true;
+  $('away').hidden = true;
+  nowOpen = '';
+  renderHud();
   sheet.hidden = false;
   const body = $('sheet-body');
   body.replaceChildren(h('div', { class: 'empty' }, 'Loading…'));
@@ -644,7 +798,7 @@ function openTab(tab: string): void {
 }
 
 // --------------------------------------------------------------- journal ---
-let journalMinSig = 1;
+let journalMinSig = 3;
 
 async function refreshJournalBadge(): Promise<void> {
   if (preview) return;
@@ -660,6 +814,21 @@ async function refreshJournalBadge(): Promise<void> {
   }
 }
 
+/** What tapping an event does: open the kind it is about, or fly to where it happened. */
+function eventAction(e: EventRow): (() => void) | null {
+  if (e.refKind === 'species' && e.refId != null)
+    return () => {
+      lifeFocus = e.refId;
+      openTab('life');
+    };
+  if (e.x == null || e.y == null) return null;
+  return () => {
+    openTab('world');
+    viewer?.focus(e.x!, e.y!);
+    showCell(e.x!, e.y!);
+  };
+}
+
 function eventRow(e: EventRow): HTMLElement {
   const located = e.x != null && e.y != null;
   const aboutSpecies = e.refKind === 'species' && e.refId != null;
@@ -671,19 +840,8 @@ function eventRow(e: EventRow): HTMLElement {
     h('div', {}, h('div', { class: 'event-title' }, e.title), h('div', { class: 'event-meta' }, `${formatWorldDate(e.simTick)} · ${fmtReal(e.realTime)}`)),
     (located || aboutSpecies) && h('span', { class: 'event-go' }, aboutSpecies ? 'Species ›' : 'View ›'),
   );
-  if (aboutSpecies) {
-    // Open the actual species the event is about.
-    row.addEventListener('click', () => {
-      lifeFocus = e.refId;
-      openTab('life');
-    });
-  } else if (located) {
-    row.addEventListener('click', () => {
-      openTab('world');
-      viewer?.focus(e.x!, e.y!);
-      showCell(e.x!, e.y!);
-    });
-  }
+  const open = eventAction(e);
+  if (open) row.addEventListener('click', open);
   return row;
 }
 
@@ -696,7 +854,7 @@ async function renderJournal(body: HTMLElement): Promise<void> {
     const seen = Number(store.get('lastSeenEvent') ?? 0);
     const { events } = await api.events({ limit: 60, minSig: journalMinSig });
     const chips = h('div', { class: 'chips' });
-    for (const [label, sig] of [['Everything', 1], ['Notable', 2], ['Major', 3]] as const) {
+    for (const [label, sig] of [['All', 1], ['Big', 3], ['World-changing', 5]] as const) {
       const c = h('button', { class: `chip${journalMinSig === sig ? ' on' : ''}` }, label);
       c.addEventListener('click', () => {
         journalMinSig = sig;
@@ -771,6 +929,7 @@ async function renderEnvironment(body: HTMLElement): Promise<void> {
     h('h3', {}, 'Climate now'),
     row('Season', `${d.season}, day ${d.day} of year ${d.year}`),
     row('Mean land temperature', `${s.meanTemp.toFixed(1)} °C`, 'daily average across all land'),
+    row('Long climate', Math.abs(world.climate.offset) < 0.05 ? 'As at the founding' : `${world.climate.offset < 0 ? '−' : '+'}${Math.abs(world.climate.offset).toFixed(1)} °C`, 'against the climate the island was founded with'),
     row('Rainfall regime', s.drought ? 'Drought' : 'Normal'),
     row('Storms in progress', String(s.activeStorms)),
     row('Wildfires burning', s.activeFires ? `${s.activeFires} (${s.burningCells.toLocaleString()} cells)` : 'None'),

@@ -2,6 +2,7 @@
 import { worldDate } from './core.ts';
 import { SEA_LEVEL, Water } from './worldgen.ts';
 import { seasonalOffset, temperatureAt } from './environment.ts';
+import { climateOffset } from './upheaval.ts';
 import { visibleAct } from './life.ts';
 import { capacity, type World } from './world.ts';
 import { ACT_NAMES, GENES, Gene, describeGenome, geneticDistance } from './organisms.ts';
@@ -168,7 +169,7 @@ export function computeStats(world: World): WorldStats {
   const counts = new Array<number>(BIOMES.length).fill(0);
   const n = world.size * world.size;
   for (let i = 0; i < n; i++) counts[biomeAt(world, i)]++;
-  const off = seasonalOffset(worldDate(world.tick).yearPhase);
+  const off = seasonalOffset(worldDate(world.tick).yearPhase) + climateOffset(world);
   for (let k = 0; k < land.length; k++) {
     const i = land[k];
     if (world.vegetation[i] >= 40) veg++;

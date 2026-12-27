@@ -17,6 +17,8 @@ export interface SpeciesFile {
     id: number;
     name: string;
     parent: number | null;
+    /** 'sea' for castaways from beyond the map. */
+    origin?: 'sea';
     hybridOf: [number, number] | null;
     originTick: number;
     extinctTick: number | null;
@@ -43,7 +45,7 @@ export interface GeologyFile {
 }
 
 /** Body plans by the word the engine describes them with, so this file never judges a body for itself. */
-const PLAN_WORDS: [RegExp, string][] = [[/\bswimming\b/, 'swimmer'], [/\bwinged\b/, 'flyer'], [/\blong-necked\b/, 'long-necked']];
+const PLAN_WORDS: [RegExp, string][] = [[/\bswimming\b/, 'swimmer'], [/\bwinged\b/, 'flyer'], [/\blong-necked\b/, 'long-necked'], [/\bhorned\b/, 'horned'], [/\bvenomous\b/, 'venomous'], [/\bglowing\b/, 'glowing'], [/\bsail-backed\b/, 'sail-backed']];
 const plansIn = (kind: string) => PLAN_WORDS.filter(([word]) => word.test(kind)).map(([, plan]) => plan);
 
 export function speciesFile(world: World): SpeciesFile {
@@ -59,6 +61,7 @@ export function speciesFile(world: World): SpeciesFile {
         id: sp.id,
         name: sp.name,
         parent: sp.parent,
+        ...(sp.origin ? { origin: sp.origin } : {}),
         hybridOf: sp.hybridOf ?? null,
         originTick: sp.originTick,
         extinctTick: sp.extinctTick,

@@ -24,10 +24,17 @@ export const enum Trait {
   Armor = 9,
   Antlers = 10,
   Ridge = 11,
-  Spread = 12,
+  /** Four forms of the horn gene: curled ram's horns, a nose spike, branching antlers, tusks with bull's horns. */
+  Ram = 12,
+  Spike = 13,
+  Rack = 14,
+  Tusk = 15,
+  Sail = 16,
+  Sting = 17,
+  Spread = 18,
 }
-export const GENE_TRAITS = 12;
-const TRAITS = 13;
+export const GENE_TRAITS = 18;
+const TRAITS = 19;
 
 /** Which moving chain a vertex hangs from. */
 export const enum Chain {
@@ -88,7 +95,10 @@ interface Shape {
   ear: { len: number; wide: number; out: number; back: number };
   eye: { size: number; at: number; high: number };
   /** Main horn: thickness, then how far it runs up, out and forward; branches; the horn on the nose. */
-  horn: { thick: number; up: number; out: number; fwd: number; curl: number; tines: number; nose: number };
+  horn: { thick: number; up: number; out: number; fwd: number; curl: number; tines: number; nose: number; /** Radius of a ram's curl, or 0. */ ram: number };
+  tusk: number;
+  /** Height of the back sail; it is the ridge grown into one tall web. */
+  sail: number;
   plate: number;
   ridge: number;
   ridgeSpike: number;
@@ -156,7 +166,9 @@ function plain(): Shape {
     ],
     ear: { len: 0.13, wide: 0.036, out: 0.085, back: 0.03 },
     eye: { size: 0.021, at: 2.35, high: 1.12 },
-    horn: { thick: 0.0012, up: 0.002, out: 0.001, fwd: 0, curl: 0, tines: 0.02, nose: 0.02 },
+    horn: { thick: 0.0012, up: 0.002, out: 0.001, fwd: 0, curl: 0, tines: 0.02, nose: 0.02, ram: 0 },
+    tusk: 0.02,
+    sail: 0,
     plate: -0.035,
     ridge: -0.03,
     ridgeSpike: 0,
@@ -449,16 +461,43 @@ function shaped(trait: Trait | -1): Shape {
       fatten(s.front, 3, 1.12);
       fatten(s.hind, 3, 1.12);
       s.ear.len = 0.09;
-      s.horn = { thick: 0.027, up: 0.13, out: 0.06, fwd: 0.13, curl: 0.09, tines: 0.0, nose: 1 };
+      s.horn = { thick: 0.027, up: 0.13, out: 0.06, fwd: 0.13, curl: 0.09, tines: 0.0, nose: 1, ram: 0 };
       s.plate = 0.034;
       break;
     case Trait.Antlers:
-      s.horn = { thick: 0.019, up: 0.4, out: 0.2, fwd: -0.1, curl: 0.16, tines: 1, nose: 0.02 };
+      s.horn = { thick: 0.019, up: 0.4, out: 0.2, fwd: -0.1, curl: 0.16, tines: 1, nose: 0.02, ram: 0 };
       s.spine.forEach((r, i) => i > 5 && ((r[3] *= 1.08), (r[4] *= 1.12)));
       break;
     case Trait.Ridge:
       s.ridge = 0.1;
       s.ridgeSpike = 1;
+      break;
+    case Trait.Ram:
+      s.horn = { ...s.horn, thick: 0.062, ram: 0.17 };
+      break;
+    case Trait.Spike:
+      s.horn = { thick: 0.024, up: 0.15, out: 0.03, fwd: 0.02, curl: 0.03, tines: 0.02, nose: 3, ram: 0 };
+      break;
+    case Trait.Rack:
+      s.horn = { thick: 0.03, up: 0.55, out: 0.46, fwd: -0.12, curl: 0.2, tines: 1.9, nose: 0.02, ram: 0 };
+      break;
+    case Trait.Tusk:
+      s.horn = { thick: 0.036, up: 0.24, out: 0.22, fwd: 0.2, curl: 0.12, tines: 0.02, nose: 0.02, ram: 0 };
+      s.tusk = 1;
+      break;
+    case Trait.Sail:
+      s.sail = 0.62;
+      break;
+    case Trait.Sting:
+      // The tail arches up over the back and swells into a barbed bulb.
+      s.tail = [
+        [0.62, -0.4, 0.05, 0.055],
+        [0.66, -0.58, 0.045, 0.047],
+        [0.84, -0.7, 0.04, 0.04],
+        [1.02, -0.64, 0.036, 0.036],
+        [1.1, -0.5, 0.062, 0.062],
+        [1.0, -0.33, 0.004, 0.004],
+      ];
       break;
   }
   return s;
@@ -619,7 +658,7 @@ interface Detail {
   eye: [number, number] | null;
   horn: number[];
   hornSeg: number;
-  tines: boolean;
+  tines: number;
   plates: [number, number]; // rows, columns
   ridge: number;
   wing: number[];
@@ -642,7 +681,7 @@ const DETAIL: Detail[] = [
     eye: [8, 6],
     horn: [0, 0.14, 0.28, 0.42, 0.56, 0.7, 0.85, 1],
     hornSeg: 6,
-    tines: true,
+    tines: 2,
     plates: [8, 5],
     ridge: 26,
     wing: [0, 0.1, 0.2, 0.3, 0.38, 0.46, 0.54, 0.62, 0.7, 0.78, 0.86, 0.93, 1],
@@ -662,9 +701,9 @@ const DETAIL: Detail[] = [
     tailSeg: 4,
     ear: 4,
     eye: [4, 2],
-    horn: [0, 0.4, 0.75, 1],
-    hornSeg: 3,
-    tines: true,
+    horn: [0, 0.22, 0.46, 0.72, 1],
+    hornSeg: 4,
+    tines: 2,
     plates: [5, 3],
     ridge: 12,
     wing: [0, 0.2, 0.46, 0.7, 0.88, 1],
@@ -684,11 +723,11 @@ const DETAIL: Detail[] = [
     tailSeg: 3,
     ear: 0,
     eye: null,
-    horn: [0, 0.6, 1],
+    horn: [0, 0.35, 0.7, 1],
     hornSeg: 3,
-    tines: false,
+    tines: 1,
     plates: [0, 0],
-    ridge: 3,
+    ridge: 6,
     wing: [0, 0.46, 1],
     wingChord: 2,
     fluke: 3,
@@ -896,12 +935,18 @@ function assemble(s: Shape, d: Detail): Mesh {
   }
 
   {
-    // Horns or antlers: one beam a side, two branches that only antlers grow, and a horn on the nose.
+    // Horns or antlers: one beam a side, branches that only antlers grow, a horn on the nose and tusks.
     const from = m.n;
     const at = m.idx.length;
     const h = s.horn;
     const root = headPoint(1.75, 0.55, -0.02);
-    const beam = (t: number): V => [root[0] + h.out * (t + Math.sin(t * Math.PI) * 0.35), root[1] + h.up * (0.25 * t + 0.75 * t * t) + h.up * 0.3 * Math.sin(t * Math.PI), root[2] + h.fwd * t - h.curl * Math.sin(t * Math.PI) * 0.9];
+    const curl = (t: number): V => {
+      // Up and back from the brow, down behind the cheek, and forward again.
+      const a = 0.9 - t * 5.3;
+      const r = h.ram * (1 - 0.42 * t);
+      return [root[0] + 0.03 * Math.sin(t * Math.PI) + 0.13 * t, root[1] + r * Math.cos(a) - h.ram * 0.62, root[2] + r * Math.sin(a) - h.ram * 0.78];
+    };
+    const beam = (t: number): V => h.ram > 0 ? curl(t) : [root[0] + h.out * (t + Math.sin(t * Math.PI) * 0.35), root[1] + h.up * (0.25 * t + 0.75 * t * t) + h.up * 0.3 * Math.sin(t * Math.PI), root[2] + h.fwd * t - h.curl * Math.sin(t * Math.PI) * 0.9];
     const horn = (path: (t: number) => V, thick: number, ts: number[], u0: number) => {
       const rings = ts.map((t): Ring => {
         const p = path(Math.max(0, t - 0.05));
@@ -914,18 +959,23 @@ function assemble(s: Shape, d: Detail): Mesh {
       m.tube(rings, d.hornSeg, () => onHead, (k, v) => [Mat.Horn, u0 + ts[k] * (1 - u0), v], -1, 'none');
     };
     horn(beam, h.thick, d.horn, 0);
-    if (d.tines) {
+    if (d.tines > 0) {
       const len = 0.17 * h.tines;
-      for (const [b, k] of [[0.22, 0.8], [0.6, 1]] as const) {
+      for (const [b, k] of ([[0.22, 0.8], [0.6, 1]] as const).slice(-d.tines)) {
         const o = beam(b);
         horn((t) => [o[0] + len * k * t * 0.25, o[1] + len * k * (t * 0.55 + t * t * 0.35), o[2] + len * k * (t * 0.95 - t * t * 0.35)], Math.max(0.0008, h.thick * 0.62 * Math.min(1, h.tines + 0.05)), d.horn.filter((_, i) => i % 2 === 0 || i === d.horn.length - 1), 0.4);
       }
     }
+    {
+      const o = headPoint(4.1, 2.15, -0.018);
+      const len = 0.3 * s.tusk;
+      horn((t) => [o[0] + len * 0.32 * Math.sin(t * Math.PI * 0.6), o[1] - len * 0.55 * Math.sin(t * Math.PI * 0.85), o[2] + len * 0.8 * t * t + len * 0.1 * t], 0.028 * s.tusk, d.horn.filter((_, i) => i % 2 === 0 || i === d.horn.length - 1), 0.5);
+    }
     m.mirror(from, at, 0);
-    if (d.tines) {
+    {
       const o = headPoint(4.35, 0, -0.02);
       const len = 0.15 * h.nose;
-      horn((t) => [0, o[1] + len * t, o[2] + len * (0.35 * t - 0.4 * t * t)], 0.034 * h.nose, d.horn, 0);
+      horn((t) => [0, o[1] + len * t, o[2] + len * (0.35 * t - 0.4 * t * t)], 0.034 * Math.min(h.nose, 0.7 + 0.3 * h.nose), d.horn, 0);
     }
   }
 
@@ -973,8 +1023,13 @@ function assemble(s: Shape, d: Detail): Mesh {
         const t = lerp(8.3, 0.9, f);
         const jag = i % 2 === 1 ? 1 : 1 - 0.5 * s.ridgeSpike;
         const high = s.ridge > 0 ? s.ridge * (0.35 + 0.9 * Math.pow(Math.sin(Math.min(1, f * 1.12 + 0.06) * Math.PI), 0.8)) * jag : s.ridge;
-        const b = trunkPoint(t, 0, s.ridge > 0 ? -0.012 : s.ridge);
-        const p = trunkPoint(Math.max(0.2, t - (s.ridge > 0 ? 0.25 * jag : 0)), 0, high);
+        // A sail rises from the shoulders to the rump and leaves the neck bare.
+        const web = s.sail * Math.pow(Math.max(0, Math.sin(Math.pow(clamp01((f - 0.22) / 0.78), 0.85) * Math.PI)), 0.55);
+        const b = trunkPoint(t, 0, s.ridge > 0 || web > 0 ? -0.012 : s.ridge);
+        const p = trunkPoint(Math.max(0.2, t - (s.ridge > 0 ? 0.25 * jag : 0)), 0, web > 0 ? -0.012 : high);
+        // Straight up, tipping back a little, its edge scalloped between the ribs.
+        p[1] += web * (n > 20 && i % 2 === 1 ? 0.95 : 1);
+        p[2] -= web * 0.05;
         base.push(m.v([b[0] + side * 0.018, b[1], b[2]], neckRig(t), [Mat.Ridge, 0, f]));
         top.push(m.v([side * 0.002, p[1], p[2]], neckRig(t), [Mat.Ridge, 1, f]));
       }
@@ -1070,12 +1125,24 @@ function assemble(s: Shape, d: Detail): Mesh {
 }
 
 /** Normals from the triangles, then (for blended parts) positions and normals from the common surface. */
-function finish(m: Mesh, s: Shape, d: Detail): { pos: Float32Array; nor: Float32Array; ao: Float32Array } {
+interface Finished {
+  pos: Float32Array;
+  nor: Float32Array;
+  ao: Float32Array;
+}
+/** `same`: the plain body already finished, for shapes that only add something to it. */
+function finish(m: Mesh, s: Shape, d: Detail, same?: Finished): Finished {
   const n = m.n;
   const pos = Float32Array.from(m.pos);
   const nor = new Float32Array(n * 3);
   const ao = new Float32Array(n).fill(1);
-  if (d.blend) {
+  if (d.blend && same) {
+    for (let i = 0; i < n; i++) {
+      if (m.soft[i] < 0) continue;
+      for (let k = i * 3; k < i * 3 + 3; k++) (pos[k] = same.pos[k]), (nor[k] = same.nor[k]);
+      ao[i] = same.ao[i];
+    }
+  } else if (d.blend) {
     const trunk = solid(s.spine, axisRing, 0, 9, false);
     const head = solid(s.head, axisRing, 0, 6, false);
     const tail = solid(s.tail, axisRing, 0, 5, false);
@@ -1250,7 +1317,7 @@ function buildLod(d: Detail, base: Shape, shapes: Shape[]): Lod {
       data[o + 2] = (h[4] | (h[5] << 16)) >>> 0;
     }
   };
-  const redrawn = shapes.map((s) => finish(assemble(s, d), s, d));
+  const redrawn = shapes.map((s, t) => finish(assemble(s, d), s, d, t >= Trait.Ram && t <= Trait.Sail ? f0 : undefined));
   for (let t = 0; t < GENE_TRAITS; t++) put(t, f0, redrawn[t]);
   // Opening the wings starts from folded ones, and moves nothing else.
   put(Trait.Spread, redrawn[Trait.Wing], redrawn[Trait.Spread], Mat.Wing);

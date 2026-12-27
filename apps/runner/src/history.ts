@@ -64,6 +64,7 @@ interface Pending {
   kills: number;
   mutations: number;
   hybrids: number;
+  arrived?: number;
   events: { type: string; title: string; significance: number }[];
 }
 
@@ -77,6 +78,7 @@ export function addCensus(into: Census, c: Census): void {
   into.kills += c.kills;
   into.mutations += c.mutations;
   into.hybrids += c.hybrids;
+  if (c.arrived) into.arrived = (into.arrived ?? 0) + c.arrived;
 }
 
 const yearFile = (era: number, year: number) => `e${era}-y${String(year).padStart(4, '0')}.json.gz`;
@@ -181,14 +183,14 @@ export class HistoryStore {
     if (!existsSync(this.p('pending.json'))) return null;
     const p = JSON.parse(readFileSync(this.p('pending.json'), 'utf8')) as Pending;
     if (p.era !== era || p.tick !== tick) return null;
-    return { census: { births: new Map(p.births), deaths: new Map(p.deaths), kills: p.kills, mutations: p.mutations, hybrids: p.hybrids }, events: p.events };
+    return { census: { births: new Map(p.births), deaths: new Map(p.deaths), kills: p.kills, mutations: p.mutations, hybrids: p.hybrids, arrived: p.arrived }, events: p.events };
   }
   savePending(era: number, tick: number, c: Census, events: Pending['events']): void {
     if (tick % TICKS_PER_DAY === 0) {
       rmSync(this.p('pending.json'), { force: true });
       return;
     }
-    const p: Pending = { era, tick, births: [...c.births], deaths: [...c.deaths], kills: c.kills, mutations: c.mutations, hybrids: c.hybrids, events };
+    const p: Pending = { era, tick, births: [...c.births], deaths: [...c.deaths], kills: c.kills, mutations: c.mutations, hybrids: c.hybrids, arrived: c.arrived, events };
     this.writeAtomic('pending.json', JSON.stringify(p));
   }
 }

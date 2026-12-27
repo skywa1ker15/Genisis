@@ -2,7 +2,7 @@
  * Organism storage and trait model.
  *
  * Every creature is an individual with its own identity, body state and a
- * 24-gene genome inherited from its parents. Traits are never looked up from
+ * 28-gene genome inherited from its parents. Traits are never looked up from
  * a species template: everything a creature can do is derived from its own
  * genes, so two members of a "species" are never quite the same.
  *
@@ -12,7 +12,9 @@
 
 import { SHALLOW_DEPTH } from './worldgen.ts';
 
-export const GENES = 24;
+export const GENES = 28;
+/** Genes a genome had up to snapshot schema 5. */
+const GENES_V5 = 24;
 
 /** Gene indices. Values are bytes (0..255); `u` below means value / 255. */
 export const enum Gene {
@@ -64,18 +66,38 @@ export const enum Gene {
   Wing = 22,
   /** Neck and leg length: reaches the canopy that others cannot. Costs energy and makes hiding harder. */
   Neck = 23,
+  // Novelties: absent in the founders, they appear in freak births and stay only if they pay their way.
+  /** Horns, antlers or tusks: hunters that fail are gored, and hunters that have them strike harder. */
+  Horn = 24,
+  /** Venom, advertised in vivid colours: whoever bites suffers for it, and a venomous bite brings down bigger prey. */
+  Venom = 25,
+  /** Living light: sees and is seen in the dark, and is admired by mates. */
+  Glow = 26,
+  /** A sail along the back that sheds or gathers heat: rides out cold and hot spells, at the price of a clumsy silhouette. */
+  Sail = 27,
 }
 
 export const GENE_NAMES = [
   'Size', 'Speed', 'Senses', 'Diet', 'Fertility', 'Parental care', 'Preferred temperature', 'Aggression', 'Sociality', 'Lifespan', 'Water economy', 'Caution', 'Hue', 'Pattern', 'Build',
-  'Mutability', 'Learning', 'Choosiness', 'Armor', 'Tail', 'Crest', 'Swimming', 'Wings', 'Neck',
+  'Mutability', 'Learning', 'Choosiness', 'Armor', 'Tail', 'Crest', 'Swimming', 'Wings', 'Neck', 'Horns', 'Venom', 'Glow', 'Sail',
 ] as const;
 
 /** Genes that shape how a creature lives (appearance excluded): used to measure how far lineages have drifted apart. */
-export const FUNCTIONAL_GENES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 21, 22, 23] as const;
+export const FUNCTIONAL_GENES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 21, 22, 23, 24, 25, 26, 27] as const;
+/** The novelty genes, the word for a body that has one, and the mean (0..255) from which a kind is said to have it. */
+export const NOVELTIES = [
+  { gene: Gene.Horn, word: 'horned', noun: 'horns' },
+  { gene: Gene.Venom, word: 'venomous', noun: 'venom' },
+  { gene: Gene.Glow, word: 'glowing', noun: 'living light' },
+  { gene: Gene.Sail, word: 'sail-backed', noun: 'sails' },
+] as const;
+export const NOVELTY_AT = 90;
 /** Limb genes: they remake the whole body, so a difference here sets two animals further apart than one in temperament. */
 export const LIMB_GENES = [Gene.Swim, Gene.Wing, Gene.Neck] as const;
 const LIMB_WEIGHT = 3;
+const NOVELTY_WEIGHT = 1.2;
+/** What sums over the functional genes are divided by: their number before the novelties, so the scale kinds are told apart on has not moved. */
+export const COMPARED = 19;
 
 /** Mean absolute difference per functional gene between two genomes (0..255), limb genes counting threefold. */
 export function geneticDistance(a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number): number {
@@ -84,9 +106,9 @@ export function geneticDistance(a: ArrayLike<number>, ao: number, b: ArrayLike<n
     const g = FUNCTIONAL_GENES[k];
     // Genomes on record from before the limb genes existed simply lack them.
     const x = (a[ao + g] ?? 0) - (b[bo + g] ?? 0);
-    d += (x < 0 ? -x : x) * (g >= Gene.Swim ? LIMB_WEIGHT : 1);
+    d += (x < 0 ? -x : x) * (g >= Gene.Horn ? NOVELTY_WEIGHT : g >= Gene.Swim ? LIMB_WEIGHT : 1);
   }
-  return d / FUNCTIONAL_GENES.length;
+  return d / COMPARED;
 }
 
 export const enum Act {
@@ -292,22 +314,26 @@ export class Life {
     const swim = u(Gene.Swim);
     const wing = u(Gene.Wing);
     const neck = u(Gene.Neck);
+    const horn = u(Gene.Horn);
+    const venom = u(Gene.Venom);
+    const glow = u(Gene.Glow);
+    const sail = u(Gene.Sail);
     this.mass[s] = m;
     // Fins, wings and stilts all get in the way of running. The first steps cost next to nothing; a finished limb costs a lot.
-    this.speed[s] = (0.3 + 0.8 * u(Gene.Speed)) * (0.8 + 0.25 * Math.sqrt(m)) * (1 - 0.18 * armor) * (1 - 0.4 * swim * swim) * (1 - 0.3 * wing * wing) * (1 - 0.1 * neck);
+    this.speed[s] = (0.3 + 0.8 * u(Gene.Speed)) * (0.8 + 0.25 * Math.sqrt(m)) * (1 - 0.18 * armor) * (1 - 0.4 * swim * swim) * (1 - 0.3 * wing * wing) * (1 - 0.1 * neck) * (1 - 0.07 * sail) * (1 - 0.05 * horn);
     this.swim[s] = swim;
     this.depth[s] = swimDepth(swim);
     this.glide[s] = wing * lightness(m) * (1 - 0.6 * armor);
     this.lift[s] = wingLift(m, armor, swim, wing, neck);
     // Big bodies stand tall, long necks reach further, and climbers and flyers feed among the branches.
     this.reach[s] = Math.min(1, massReach(m) + 1.1 * neck + 0.9 * this.glide[s]);
-    this.sense[s] = 3 + 9 * u(Gene.Sense);
+    this.sense[s] = (3 + 9 * u(Gene.Sense)) * (1 + 0.25 * glow); // its own light to see by
     // Bigger guts get more out of coarse plants.
-    this.plantEff[s] = Math.max(0, 1 - Math.pow(diet, 1.4)) * Math.min(1, 0.82 + 0.1 * m) * (1 - 0.3 * wing); // …and a flyer cannot carry one
+    this.plantEff[s] = Math.max(0, 1 - 1.15 * Math.pow(diet, 1.15)) * Math.min(1, 0.82 + 0.1 * m) * (1 - 0.3 * wing); // …and a flyer cannot carry one
     this.meatEff[s] = Math.max(0, Math.min(1, 1.25 * Math.pow(diet, 0.8) - 0.1)) * 0.9; // a little flesh is easy to digest; living on it takes a specialist
     this.emax[s] = 100 * m;
     // Kleiber-style scaling, plus the running costs of speed, senses, water economy, brains, armour and limbs.
-    this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift) + 0.1 * u(Gene.Learning) + 0.14 * armor + 0.1 * swim + 0.22 * wing + 0.2 * neck);
+    this.basal[s] = 0.045 * Math.pow(m, 0.75) * (1 + 0.3 * u(Gene.Speed) + 0.2 * u(Gene.Sense) + 0.15 * u(Gene.Thrift) + 0.1 * u(Gene.Learning) + 0.14 * armor + 0.1 * swim + 0.22 * wing + 0.2 * neck + 0.09 * horn + 0.1 * venom + 0.05 * glow + 0.05 * sail);
     const days = (40 + 360 * u(Gene.Lifespan)) * (0.6 + 0.5 * m);
     this.lifespan[s] = Math.round(days * TICKS_PER_DAY_LIFE);
     // However short its life, a body takes time to grow.
@@ -342,6 +368,11 @@ export class Life {
       const [Ctor, per] = FIELDS[name];
       const bytes = get(`life.${name}`);
       const want = count * per * Ctor.BYTES_PER_ELEMENT;
+      // Genomes were shorter up to schema 5: the newer genes start at zero.
+      if ((name === 'genome' || name === 'mate') && bytes?.byteLength === count * GENES_V5) {
+        for (let s = 0; s < count; s++) (self[name] as Uint8Array).set(bytes.subarray(s * GENES_V5, (s + 1) * GENES_V5), s * GENES);
+        continue;
+      }
       // Kinds had two-byte numbers up to schema 4.
       if ((name === 'species' || name === 'sireSp') && bytes?.byteLength === want / 2) {
         self[name].set(new Uint16Array(bytes.slice().buffer));
@@ -414,6 +445,10 @@ export interface SpeciesInfo {
   hybridOf?: [number, number];
   /** The body plan its kind (or the line it came from) last evolved into; absent while still a plain walker. */
   plan?: BodyPlan;
+  /** Novelty genes it is known for (see NOVELTIES), inherited from its parent or first noted in it. */
+  marks?: number[];
+  /** 'sea' for castaways that came from beyond the map; such a kind has no parent here. */
+  origin?: 'sea';
 }
 
 /** A short plain-language description of what a genome makes. */
@@ -426,7 +461,7 @@ export function describeGenome(genome: ArrayLike<number>): string {
   const armor = (genome[Gene.Armor] ?? 0) / 255;
   const plan = bodyPlan(genome);
   const planWord = plan === 'swimmer' ? 'swimming ' : plan === 'flyer' ? 'winged ' : plan === 'long-necked' ? 'long-necked ' : '';
-  return `${armor > 0.6 ? 'armoured ' : armor > 0.4 ? 'horned ' : ''}${sizeWord} ${planWord}${dietWord}`;
+  return `${NOVELTIES.filter((n) => (genome[n.gene] ?? 0) >= NOVELTY_AT).map((n) => `${n.word} `).join('')}${armor > 0.45 ? 'armoured ' : ''}${sizeWord} ${planWord}${dietWord}`;
 }
 
 const ONSETS = ['v', 't', 'k', 'm', 'n', 'r', 'l', 's', 'd', 'b', 'g', 'h', 'z', 'th', 'sh', 'kr', 'br', 'dr', 'gl', 'st'];

@@ -58,6 +58,12 @@ The terrain itself is never stored. Both the runner and the viewer rebuild it fr
 
 ### Evolution
 
+Once in about 300 births comes a freak: not a small slip but a leap, with one to three features (horns, venom, living light, a sail, wings, fins, size, diet) at values its line has never tried. Most die out; a few found something new. Plagues follow bloodlines and strike the commonest kinds hardest, so no single way of life can take the island over for good, and now and then castaways of an unknown, randomly drawn kind wash ashore.
+
+### Upheaval and chance
+
+`packages/engine/src/upheaval.ts` throws the dice every world day for hurricanes, blizzards, heatwaves, floods, dry lightning, plagues, blights, great flowerings, meteorites, earthquakes and the tsunamis they raise. How hard each strikes is heavy-tailed: most are modest, a few are catastrophes, and a large enough impact darkens the sun for months. Every few years the climate also sets out for somewhere new, as far as an ice age or a hothouse age. At the start of every run the runner stirs true random numbers into the world's generator (`stir`), so nothing that follows can be predicted, not even from the saved world.
+
 There is no most for animals or for kinds: food, water, room and hunters set the numbers. Every birth copies the parents' genes with occasional errors (the rate is itself a gene). Nothing about the outcome is scripted: a trait spreads only if the animals that carry it leave more young. Creatures also learn in life (foraging and hunting skill, wariness after escapes, where water was found) and pass some of it to their young.
 
 Three limb genes open different ways of living. The first steps help a little, and each has its price:

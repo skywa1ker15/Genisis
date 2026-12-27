@@ -4,7 +4,7 @@
  * creature. Pure Node (zlib only), so the daily run needs nothing installed.
  */
 import { deflateSync } from 'node:zlib';
-import { Gene, GENES, SEA_LEVEL, Water, biomeAt, hash2, lavaGlow, valueNoise, seasonalOffset, worldDate, type World } from '@genesis/engine';
+import { Gene, GENES, SEA_LEVEL, Water, biomeAt, hash2, lavaGlow, valueNoise, climateOffset, seasonalOffset, worldDate, type World } from '@genesis/engine';
 
 type RGB = [number, number, number];
 const hex = (h: number): RGB => [(h >> 16) & 255, (h >> 8) & 255, h & 255];
@@ -68,7 +68,7 @@ export function renderRgb(world: World, scale = 1): { width: number; height: num
   const W = size * scale;
   const rgb = new Uint8Array(W * W * 3);
   const date = worldDate(world.tick);
-  const seasonT = seasonalOffset(date.yearPhase);
+  const seasonT = seasonalOffset(date.yearPhase) + climateOffset(world);
   const autumn = date.seasonIndex === 2 ? 1 : date.seasonIndex === 3 ? 0.35 : 0;
   const glow = lavaGlow(world);
   const h = (x: number, y: number) => s.height[Math.min(size - 1, Math.max(0, y)) * size + Math.min(size - 1, Math.max(0, x))];

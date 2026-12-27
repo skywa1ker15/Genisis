@@ -1,21 +1,30 @@
 /**
  * Fire, lava and small drifting lights. Everything burns where the checkpoint says it burns and
  * the volcano does what its pressure and last eruption call for; fireflies and dust are the only
- * things here that are pure mood.
+ * things here that are pure mood. What the great spells lay over the land is here too: a plague's
+ * mist, the whiteout of a blizzard, the haze of a heatwave, blossom and falling ash.
  */
 import * as THREE from 'three';
-import { Water, hash2, lavaGlow, seasonalOffset, worldDate, type World } from '@genesis/engine';
+import { Water, climateOffset, hash2, lavaGlow, seasonalOffset, worldDate, type Spell, type SpellKind, type World } from '@genesis/engine';
 import { AIR_GLSL, tierDefine, type Air, type Tier } from './scenery.ts';
 import type { SurfaceTextures } from './textures.ts';
-import type { SmokeColumn } from './weather.ts';
+import { spellPlace, type SmokeColumn } from './weather.ts';
 
-const BUDGET: Record<Tier, { flames: number; embers: number; fountain: number; motes: number }> = {
-  low: { flames: 160, embers: 0, fountain: 160, motes: 0 },
-  medium: { flames: 520, embers: 260, fountain: 420, motes: 260 },
-  high: { flames: 1000, embers: 600, fountain: 800, motes: 520 },
+const BUDGET: Record<Tier, { flames: number; embers: number; fountain: number; motes: number; petals: number; ash: number; veils: number }> = {
+  low: { flames: 160, embers: 0, fountain: 160, motes: 0, petals: 500, ash: 500, veils: 1 },
+  medium: { flames: 520, embers: 260, fountain: 420, motes: 260, petals: 2200, ash: 1800, veils: 2 },
+  high: { flames: 1000, embers: 600, fountain: 800, motes: 520, petals: 4500, ash: 3600, veils: 3 },
 };
 
 type Height = (cell: number) => number;
+
+/** Spells that spread a veil over the ground, as the shader numbers them. */
+const VEIL: Partial<Record<SpellKind, number>> = { blizzard: 1, plague: 2, blight: 3, heatwave: 4, bloom: 5 };
+/** Ground spells drawn at once; must match the arrays in the shaders (and in ground.ts). */
+export const GROUND_SPELLS = 4;
+/** The spells that change the look of the ground, in the order every shader lists them. */
+export const groundSpells = (world: World): Spell[] => world.spells.filter((s) => VEIL[s.kind]).slice(0, GROUND_SPELLS);
+export const veilCode = (s: Spell): number => VEIL[s.kind] ?? 0;
 
 /** Fires gathered into a few hearths, so each throws one column of smoke. */
 function hearths(world: World): { x: number; y: number; cells: number }[] {
@@ -78,6 +87,15 @@ export class Vfx {
   /** Where hot air shimmers: centre and reach in the scene, w = strength (0 = nowhere). */
   readonly heat = new THREE.Vector4(0, 0, 0, 0);
 
+  /** Spells over the ground: x, z, reach, strength. The ground's own shader reads the same places. */
+  readonly places = Array.from({ length: GROUND_SPELLS }, () => new THREE.Vector4(0, 0, 1, 0));
+  private spells: Spell[] = [];
+  private winter?: Spell;
+  private readonly ash = { value: 0 };
+  private size = 1;
+  private now = 0;
+  private lowlands?: THREE.DataTexture;
+
   constructor(private readonly air: Air, private readonly tier: Tier, private readonly tex: SurfaceTextures) {}
 
   build(world: World, height: Height): void {
@@ -108,9 +126,33 @@ export class Vfx {
       this.heat.set(v.x - size / 2, top + v.r * 0.3, v.y - size / 2, glow);
     }
     if (b.motes) this.motes(world, height, b.motes);
+
+    this.size = size;
+    this.now = world.tick;
+    this.spells = groundSpells(world);
+    this.winter = world.spells.find((s) => s.kind === 'winter');
+    if (this.spells.length) {
+      this.lowlands = heightTexture(size, height);
+      this.veils(b.veils);
+      if (this.spells.some((s) => s.kind === 'bloom')) this.petals(b.petals);
+    }
+    if (this.winter) this.ashfall(b.ash);
+    this.placeSpells(world.tick);
   }
 
-  update(time: number): void {
+  private placeSpells(tick: number): void {
+    this.places.forEach((p, i) => {
+      const s = this.spells[i];
+      if (!s) return void p.set(0, 0, 1, 0);
+      const { x, z, k } = spellPlace(s, tick, this.now, this.size);
+      p.set(x, z, s.r, k);
+    });
+    this.ash.value = this.winter ? spellPlace(this.winter, tick, this.now, this.size).k : 0;
+  }
+
+  /** `tick` is the world time on screen: spells stand where they really stood then. */
+  update(time: number, tick: number): void {
+    this.placeSpells(tick);
     // Firelight never holds still.
     const f = 0.8 + 0.13 * Math.sin(time * 9.1) + 0.09 * Math.sin(time * 23.7);
     const dark = 1 - 0.85 * this.air.uDay.value;
@@ -295,7 +337,7 @@ void main() {
   /** Fireflies over warm, damp, green ground after dark; drifting pollen in the same places by day. */
   private motes(world: World, height: Height, count: number): void {
     const { size, stat } = world;
-    const warm = seasonalOffset(worldDate(world.tick).yearPhase);
+    const warm = seasonalOffset(worldDate(world.tick).yearPhase) + climateOffset(world);
     const seed: number[] = [];
     const at: number[] = [];
     for (let k = 0; k < count * 14 && at.length < count * 3; k++) {
@@ -326,7 +368,251 @@ void main() {
     );
   }
 
+  // ---- what the great spells lay over the land ----
+  private spellUniforms() {
+    return { ...this.air, uSpell: { value: this.places }, uKind: { value: Array.from({ length: GROUND_SPELLS }, (_, i) => (this.spells[i] ? veilCode(this.spells[i]) : 0)) }, tNoise: { value: this.tex.noise }, tLand: { value: this.lowlands! }, uSize: { value: this.size } };
+  }
+
+  /** Sheets of mist, driven snow, dust or haze that follow the lie of the land. */
+  private veils(layers: number): void {
+    const rings = this.tier === 'low' ? 20 : 40;
+    const spokes = this.tier === 'low' ? 40 : 80;
+    const pos: number[] = [0, 0, 0];
+    const idx: number[] = [];
+    for (let r = 1; r <= rings; r++) {
+      for (let a = 0; a < spokes; a++) {
+        const t = (a / spokes) * Math.PI * 2;
+        pos.push((Math.cos(t) * r) / rings, 0, (Math.sin(t) * r) / rings);
+        const b = (a + 1) % spokes;
+        const at = (q: number, k: number) => (q === 0 ? 0 : 1 + (q - 1) * spokes + k);
+        if (r === 1) idx.push(0, at(1, b), at(1, a));
+        else idx.push(at(r - 1, a), at(r, b), at(r, a), at(r - 1, a), at(r - 1, b), at(r, b));
+      }
+    }
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    g.setIndex(idx);
+    const which: number[] = [];
+    this.spells.forEach((s, i) => {
+      // Dust and pollen are a single thin sheet; mist and snow have depth.
+      const n = s.kind === 'plague' || s.kind === 'blizzard' ? layers : 1;
+      for (let l = 0; l < n; l++) which.push(i, l / n);
+    });
+    g.setAttribute('aWhich', new THREE.InstancedBufferAttribute(new Float32Array(which), 2));
+    g.instanceCount = which.length / 2;
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.spellUniforms(),
+      defines: { TIER: tierDefine(this.tier) },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: /* glsl */ `
+attribute vec2 aWhich;
+uniform vec4 uSpell[${GROUND_SPELLS}];
+uniform float uKind[${GROUND_SPELLS}];
+uniform sampler2D tLand;
+uniform float uSize;
+varying vec3 vWorld;
+varying float vEdge;
+varying float vLand;
+varying float vLayer;
+varying float vK;
+varying float vSteep;
+flat varying int vKind;
+void main() {
+  int i = int(aWhich.x + 0.5);
+  vec4 s = uSpell[i];
+  vKind = int(uKind[i] + 0.5);
+  vLayer = aWhich.y;
+  vK = s.w;
+  vEdge = length(position.xz);
+  vec3 p = vec3(position.x * s.z + s.x, 0.0, position.z * s.z + s.y);
+  float h = texture2D(tLand, p.xz / uSize + 0.5).r;
+  vLand = h;
+  // Mist and dust do not settle on the side of a cone; driven snow goes over everything.
+  vec2 up = vec2(texture2D(tLand, (p.xz + vec2(7.0, 0.0)) / uSize + 0.5).r - texture2D(tLand, (p.xz - vec2(7.0, 0.0)) / uSize + 0.5).r, texture2D(tLand, (p.xz + vec2(0.0, 7.0)) / uSize + 0.5).r - texture2D(tLand, (p.xz - vec2(0.0, 7.0)) / uSize + 0.5).r) / 14.0;
+  vSteep = h > 0.0 && vKind != 1 ? smoothstep(1.0, 0.45, length(up)) : 1.0;
+  float lift = vKind == 1 ? 5.0 + aWhich.y * 26.0 : vKind == 2 ? 2.5 + aWhich.y * 9.0 : 6.5;
+  p.y = max(h, 0.0) + lift;
+  vWorld = p;
+  gl_Position = s.w <= 0.0 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`,
+      fragmentShader: /* glsl */ `
+uniform sampler2D tNoise;
+varying vec3 vWorld;
+varying float vEdge;
+varying float vLand;
+varying float vLayer;
+varying float vK;
+varying float vSteep;
+flat varying int vKind;
+${AIR_GLSL}
+void main() {
+  vec2 p = vWorld.xz;
+  float shore = smoothstep(-0.5, 1.5, vLand);
+  float n1 = texture2D(tNoise, p * 0.0043 + vLayer * 0.37 + uTime * vec2(0.0022, 0.0011)).r;
+  float ragged = smoothstep(1.0, 0.62, vEdge + (n1 - 0.5) * 0.5);
+  vec3 lamp = uDay > 0.03 ? uSunCol * uDay : vec3(0.10, 0.13, 0.21);
+  vec3 light = lamp * 0.75 + mix(uHorizon, uTop, 0.35) * 0.45;
+  vec3 col;
+  float a;
+  if (vKind == 1) {
+    // Whiteout: long streamers of snow tearing downwind.
+    float s1 = texture2D(tNoise, vec2(p.x * 0.0030 - uTime * (0.10 + vLayer * 0.05), p.y * 0.017 + n1 * 0.10 + vLayer)).r;
+    float s2 = texture2D(tNoise, vec2(p.x * 0.011 - uTime * 0.24, p.y * 0.055 + n1 * 0.2)).g;
+    a = (0.16 + 0.75 * smoothstep(0.36, 0.72, s1 * 0.65 + s2 * 0.35)) * (TIER == 0 ? 0.85 : 0.62) * smoothstep(-0.3, 0.6, 1.0 - vEdge * vEdge);
+    col = vec3(0.90, 0.95, 1.02) * light;
+  } else if (vKind == 2) {
+    // Plague: a sick green damp that pools and curls.
+    float n2 = texture2D(tNoise, p * 0.0125 - uTime * vec2(0.0035, -0.0022) + n1 * 0.12).g;
+    float d = smoothstep(0.38, 0.72, n1 * 0.55 + n2 * 0.45);
+    a = d * (TIER == 0 ? 0.8 : 0.52) * shore;
+    col = mix(vec3(0.13, 0.18, 0.05), vec3(0.50, 0.60, 0.25), smoothstep(0.3, 0.7, n2)) * (light * 0.85 + vec3(0.03, 0.05, 0.01));
+  } else if (vKind == 3) {
+    // Blight: the canopy itself seen through brown, mottled where some plants still stand.
+    float n2 = texture2D(tNoise, p * 0.021).r;
+    a = (0.34 + 0.42 * smoothstep(0.30, 0.62, n2)) * shore;
+    col = mix(vec3(0.30, 0.17, 0.07), vec3(0.46, 0.33, 0.15), texture2D(tNoise, p * 0.07).g) * light;
+  } else if (vKind == 4) {
+    // Heat: glaring dusty air that swims.
+    float swim = texture2D(tNoise, p * 0.012 + vec2(sin(uTime * 0.9 + p.y * 0.08), cos(uTime * 0.7 + p.x * 0.08)) * 0.012 + vec2(0.0, uTime * 0.008)).g;
+    a = (0.06 + 0.19 * smoothstep(0.3, 0.7, swim)) * (0.35 + 0.65 * shore);
+    col = vec3(1.16, 0.93, 0.58) * light;
+  } else {
+    // Bloom: pollen hanging in sunlit drifts.
+    float n2 = texture2D(tNoise, p * 0.016 + uTime * 0.003).g;
+    float hue = texture2D(tNoise, p * 0.0071 + 0.4).b;
+    a = smoothstep(0.42, 0.75, n2) * 0.22 * shore;
+    col = mix(vec3(1.0, 0.52, 0.70), vec3(1.05, 0.90, 0.42), smoothstep(0.4, 0.6, hue)) * light;
+  }
+  a *= ragged * vSteep * min(1.0, vK * 1.15);
+  // Sheets the camera is about to pass through dissolve.
+  a *= smoothstep(3.0, 26.0, length(cameraPosition - vWorld));
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(throughAir(col, vWorld), a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    });
+    this.add(g, mat, 5, false);
+  }
+
+  /** Petals on the wind over ground in flower. */
+  private petals(count: number): void {
+    const list = this.spells.map((s, i) => ({ s, i })).filter(({ s }) => s.kind === 'bloom');
+    const seed = new Float32Array(count * 4);
+    const which = new Float32Array(count);
+    for (let k = 0; k < count; k++) {
+      const { s, i } = list[k % list.length];
+      const a = hash2(s.id, k, 1) * Math.PI * 2;
+      const r = Math.sqrt(hash2(s.id, k, 2));
+      seed.set([Math.cos(a) * r, Math.sin(a) * r, hash2(s.id, k, 3), hash2(s.id, k, 4)], k * 4);
+      which[k] = i;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4));
+    g.setAttribute('aSpell', new THREE.BufferAttribute(which, 1));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.spellUniforms(),
+      transparent: true,
+      depthWrite: false,
+      vertexShader: /* glsl */ `
+attribute vec4 aSeed;
+attribute float aSpell;
+uniform vec4 uSpell[${GROUND_SPELLS}];
+uniform sampler2D tLand;
+uniform float uSize;
+uniform float uTime;
+varying float vA;
+varying vec3 vCol;
+varying float vTurn;
+void main() {
+  vec4 s = uSpell[int(aSpell + 0.5)];
+  float life = fract(aSeed.z + uTime * (0.030 + 0.03 * aSeed.w));
+  float w = uTime * 0.8 + aSeed.w * 60.0;
+  vec2 xz = s.xy + aSeed.xy * s.z * 0.95 + vec2(life * 34.0 + sin(w) * 2.6, cos(w * 0.8) * 2.6);
+  float h = texture2D(tLand, xz / uSize + 0.5).r;
+  vec3 p = vec3(xz.x, max(h, 0.0) + 1.0 + sin(life * 3.14159) * (8.0 + 20.0 * aSeed.w), xz.y);
+  vA = s.w * step(0.0, h) * smoothstep(0.0, 0.1, life) * smoothstep(1.0, 0.85, life);
+  float c = fract(aSeed.w * 7.3);
+  vCol = c < 0.42 ? vec3(1.0, 0.45, 0.66) : c < 0.66 ? vec3(1.0, 0.93, 0.95) : c < 0.86 ? vec3(1.0, 0.76, 0.22) : vec3(0.66, 0.42, 1.0);
+  vTurn = w * 1.7;
+  vec4 mv = viewMatrix * vec4(p, 1.0);
+  float px = 760.0 * (0.8 + 0.5 * aSeed.z) / -mv.z;
+  gl_Position = vA < 0.01 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * mv;
+  gl_PointSize = clamp(px, 1.6, 9.0);
+  vA *= clamp(px / 1.6, 0.55, 1.0);
+}`,
+      fragmentShader: /* glsl */ `
+uniform vec3 uSunCol;
+uniform float uDay;
+varying float vA;
+varying vec3 vCol;
+varying float vTurn;
+void main() {
+  vec2 q = gl_PointCoord - 0.5;
+  q = vec2(q.x * cos(vTurn) - q.y * sin(vTurn), q.x * sin(vTurn) + q.y * cos(vTurn));
+  float d = length(q * vec2(1.0, 1.9)) * 2.0;
+  float a = smoothstep(1.0, 0.7, d) * vA;
+  if (a < 0.02) discard;
+  gl_FragColor = vec4(vCol * (uSunCol * uDay * 0.95 + vec3(0.13, 0.15, 0.22)), a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    });
+    this.add(g, mat, 6, true);
+  }
+
+  /** Ash sifting down everywhere, in a box that travels with the camera. */
+  private ashfall(count: number): void {
+    const seed = new Float32Array(count * 4);
+    for (let k = 0; k < count * 4; k++) seed[k] = hash2(k, 17, 5);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { ...this.air, uAsh: this.ash },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: /* glsl */ `
+attribute vec4 aSeed;
+uniform float uTime;
+uniform float uAsh;
+varying float vA;
+varying float vShade;
+const float BOX = 105.0;
+void main() {
+  vec3 drift = vec3(uTime * (1.2 + aSeed.w), -uTime * (4.0 + 4.0 * aSeed.w), uTime * 0.6);
+  drift.xz += vec2(sin(uTime * 0.8 + aSeed.w * 50.0), cos(uTime * 0.6 + aSeed.x * 50.0)) * 1.6;
+  vec3 p = cameraPosition + mod(aSeed.xyz * BOX + drift - cameraPosition, BOX) - BOX * 0.5;
+  vec4 mv = viewMatrix * vec4(p, 1.0);
+  float px = 170.0 * (0.6 + 0.8 * aSeed.w) / -mv.z;
+  gl_Position = projectionMatrix * mv;
+  gl_PointSize = clamp(px, 1.4, 9.0);
+  vA = uAsh * clamp(px / 1.4, 0.3, 1.0) * smoothstep(2.0, 9.0, -mv.z) * smoothstep(BOX * 0.5, BOX * 0.36, length(p - cameraPosition));
+  vShade = 0.45 + 0.55 * fract(aSeed.w * 9.7);
+}`,
+      fragmentShader: /* glsl */ `
+uniform float uDay;
+varying float vA;
+varying float vShade;
+void main() {
+  float a = smoothstep(0.5, 0.22, length(gl_PointCoord - 0.5)) * vA * 0.9;
+  if (a < 0.02) discard;
+  gl_FragColor = vec4(vec3(0.50, 0.48, 0.46) * vShade * (0.18 + 0.82 * uDay), a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    });
+    this.add(g, mat, 8, true);
+  }
+
   private clear(): void {
+    this.lowlands?.dispose();
+    this.lowlands = undefined;
+    this.spells = [];
+    this.winter = undefined;
     for (const o of [...this.group.children]) this.group.remove(o);
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
@@ -341,4 +627,30 @@ void main() {
     this.clear();
     this.group.removeFromParent();
   }
+}
+
+/** The land's height, coarse and rounded up, so whatever is laid over it stays clear of the peaks. */
+function heightTexture(size: number, height: Height): THREE.DataTexture {
+  const n = 256;
+  const k = size / n;
+  const top = new Float32Array(n * n).fill(-20);
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      for (let v = 0; v < 3; v++) for (let u = 0; u < 3; u++) top[y * n + x] = Math.max(top[y * n + x], height(Math.min(size - 1, Math.floor((y + v / 3) * k)) * size + Math.min(size - 1, Math.floor((x + u / 3) * k))));
+    }
+  }
+  const out = new Uint16Array(n * n);
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      let hi = -20;
+      for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) hi = Math.max(hi, top[Math.min(n - 1, Math.max(0, y + v)) * n + Math.min(n - 1, Math.max(0, x + u))]);
+      // Open sea stays open sea right up to the shore.
+      const own = top[y * n + x];
+      out[y * n + x] = THREE.DataUtils.toHalfFloat(own < 0 ? own : hi);
+    }
+  }
+  const t = new THREE.DataTexture(out, n, n, THREE.RedFormat, THREE.HalfFloatType);
+  t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
 }

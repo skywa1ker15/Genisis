@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { GENE_TRAITS, MORPH_WIDTH, Trait } from './creature-models.ts';
 
 /** Numbers per creature that rarely change, kept in a texture: this many texels each. */
-export const LOOK_TEXELS = 12;
+export const LOOK_TEXELS = 16;
 /** Creatures per row of that texture. */
 export const LOOK_ROW = 100;
 /** Numbers per creature that change every frame. */
@@ -29,7 +29,9 @@ varying vec4 vSkin;
 flat varying vec4 vCoat; // colour, pattern gene
 flat varying vec4 vMark; // colour, hunter
 flat varying vec4 vKind; // armour, biped, swimmer, seed
-flat varying float vFeather;
+flat varying vec2 vMore; // feathered, sail
+flat varying vec4 vWarn; // warning colour, how much of it
+flat varying vec4 vGlow; // light it gives off, how much of it
 
 vec4 look(int k) {
   int s = int(iBody.x + 0.5);
@@ -70,6 +72,16 @@ void poseCreature(out vec3 p, out vec3 n) {
   mixIn(9, w2.y, p, n);
   mixIn(10, w2.z, p, n);
   mixIn(11, w2.w, p, n);
+  vec4 w3 = look(12);
+  vec4 w4 = look(13);
+  if (dot(w3, w3) > 0.0) {
+    mixIn(12, w3.x, p, n);
+    mixIn(13, w3.y, p, n);
+    mixIn(14, w3.z, p, n);
+    mixIn(15, w3.w, p, n);
+  }
+  mixIn(16, w4.x, p, n);
+  mixIn(17, w4.y, p, n);
   int chain = int(aRig.x + 0.5);
   if (chain > 5) mixIn(${Trait.Spread}, w1.x * iState.z, p, n);
   n = normalize(n);
@@ -80,7 +92,10 @@ void poseCreature(out vec3 p, out vec3 n) {
   vCoat = coat;
   vMark = mark;
   vKind = vec4(w2.y, w1.y, w0.w, more.z);
-  vFeather = more.w;
+  vMore = vec2(more.w, w4.x);
+  vWarn = w4.z > 0.0 ? vec4(look(14).rgb, w4.z) : vec4(0.0);
+  // A slow pulse, each animal in its own time.
+  vGlow = w4.w > 0.0 ? vec4(look(15).rgb * (0.8 + 0.2 * sin(uTime * 1.6 + more.z * 40.0)), w4.w) : vec4(0.0);
   vSkin = aSkin;
 
   float phase = iGait.x;
@@ -201,7 +216,11 @@ varying vec4 vSkin;
 flat varying vec4 vCoat;
 flat varying vec4 vMark;
 flat varying vec4 vKind;
-flat varying float vFeather;
+flat varying vec2 vMore;
+flat varying vec4 vWarn;
+flat varying vec4 vGlow;
+#define vFeather vMore.x
+float skinGlow = 0.0;
 float skinGloss = 0.0;
 float skinFuzz = 1.0;
 float cHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -323,6 +342,40 @@ vec3 skin() {
     skinGloss = max(skinGloss, vKind.z * 0.55);
     skinFuzz *= 1.0 - 0.8 * vKind.z;
 #endif
+    if (vWarn.a > 0.0) {
+      // Warning colours: the whole coat turns vivid, crossed by black bands or spots.
+      float bold = smoothstep(0.0, 0.6, vWarn.a);
+#ifdef FAR
+      float bar = smoothstep(-0.25, 0.25, sin((m == 3 ? u * 9.0 : m == 2 ? vRest.y * 16.0 : vRest.z * 15.0) + seed));
+#else
+      float bar;
+      if (fract(gene * 3.0) < 0.5) {
+        float w = m == 3 ? u * 17.0 : m == 2 ? mix(vRest.z * 19.0, vRest.y * 27.0, smoothstep(0.2, 0.32, u)) : vRest.z * 19.0;
+        bar = smoothstep(-0.12, 0.12, sin(w + seed + 0.9 * cNoise(vRest * 7.0)));
+      } else bar = smoothstep(0.4, 0.33, cCells(vec2(vRest.z - abs(vRest.x) * 0.8, vRest.y + abs(vRest.x) * 0.7) * 8.0 + seed).x);
+#endif
+      c = mix(c, vWarn.rgb * (0.9 + 0.2 * smoothstep(0.9, 0.2, v)), bold);
+      c = mix(c, vec3(0.012, 0.01, 0.014), bold * bar * (m == 1 ? smoothstep(0.75, 0.5, u) : 1.0));
+      if (m == 3) c = mix(c, vec3(0.03, 0.0, 0.01), bold * smoothstep(0.88, 0.95, u));
+      skinGloss = max(skinGloss, bold * 0.45);
+      skinFuzz *= 1.0 - 0.7 * bold;
+    }
+    if (vGlow.a > 0.0) {
+      // Lanterns along the flanks and running lines up the neck, down the tail and legs.
+#ifdef FAR
+      skinGlow = 0.1 + 0.6 * smoothstep(0.3, 0.12, abs(v - 0.42));
+#else
+      vec2 e = cCells(vec2(vRest.z - abs(vRest.x) * 0.8, vRest.y + abs(vRest.x) * 0.7) * 8.5 + seed * 9.0);
+      float r = mix(0.1, 0.25, vGlow.a);
+      float dots = smoothstep(r, r * 0.6, e.x) + 0.12 * smoothstep(r * 1.9, r * 0.8, e.x);
+      float line = m == 2 ? 0.0 : smoothstep(0.05, 0.02, abs(v - 0.45 - 0.05 * sin(vRest.z * 14.0)));
+      skinGlow = max(dots * smoothstep(0.92, 0.7, v), line * smoothstep(0.25, 0.7, vGlow.a));
+      if (m == 3) skinGlow = max(skinGlow, smoothstep(0.6, 1.0, u));
+      if (m == 1) skinGlow *= smoothstep(0.8, 0.55, u);
+      c *= 1.0 - 0.45 * vGlow.a * (1.0 - skinGlow); // a darker coat sets the lights off
+#endif
+      c = mix(c, vGlow.rgb * 0.8, min(1.0, skinGlow * (0.4 + vGlow.a)));
+    }
   } else if (m == 4) {
     vec3 iris = mix(vec3(0.06, 0.035, 0.02), vec3(0.75, 0.46, 0.06), smoothstep(0.3, 0.8, max(hunter, vKind.y)));
     c = mix(vec3(0.012), iris, smoothstep(0.17, 0.2, u) * (1.0 - smoothstep(0.34, 0.4, u)));
@@ -337,6 +390,7 @@ vec3 skin() {
 #endif
     skinGloss = 0.35;
     skinFuzz = 0.0;
+    skinGlow = smoothstep(0.55, 1.0, u) * 0.7;
   } else if (m == 7) {
     vec3 shell = mix(dark, bone * 0.62, 0.5);
     c = mix(shell * 0.45, shell * 1.25, smoothstep(0.0, 0.75, u));
@@ -348,6 +402,19 @@ vec3 skin() {
   } else if (m == 8) {
     c = mix(dark * 0.8, mix(dark, mark, 0.35), u);
     c *= 0.75 + 0.5 * step(0.5, fract(v * 24.0));
+    if (vMore.y > 0.0) {
+      // The sail: skin stretched thin between dark ribs, its colour deepening toward a bright rim.
+      float low = min(coat.r, min(coat.g, coat.b));
+      vec3 hue = (coat - low) / max(0.001, max(coat.r, max(coat.g, coat.b)) - low);
+      vec3 web = mix(mix(coat, hue * 0.55, 0.45), mix(hue.brg, hue, 0.2) * 0.5 + 0.015, smoothstep(0.15, 0.75, u));
+      if (vWarn.a > 0.0) web = mix(web, vWarn.rgb, smoothstep(0.0, 0.45, vWarn.a) * smoothstep(0.1, 0.5, u));
+      float rib = smoothstep(0.2, 0.09, abs(fract(v * 13.0) - 0.5));
+      web *= 1.0 - 0.75 * rib * (1.0 - 0.4 * u);
+      web = mix(web, vec3(0.85, 0.75, 0.55), smoothstep(0.9, 0.97, u) * 0.7);
+      c = mix(c, web, smoothstep(0.02, 0.15, vMore.y));
+      skinGlow = max(rib * smoothstep(0.2, 0.9, u), smoothstep(0.86, 0.96, u));
+      skinFuzz = 0.0;
+    }
   } else if (m == 9) {
     // Wing: overlapping feathers, or skin stretched over long fingers.
     float quill = fract(u * 13.0 + v * 0.8);
@@ -362,6 +429,8 @@ vec3 skin() {
     float bone1 = smoothstep(0.16, 0.0, abs(fract(u * 5.0 - v * 0.5) - 0.5)) * smoothstep(0.03, 0.12, v);
     vec3 web = mix(mix(coat, vec3(0.42, 0.2, 0.14), 0.45) * 0.62, dark, max(bone1 * 0.8, smoothstep(0.14, 0.02, v)));
     c = mix(web, plume, vFeather);
+    if (vWarn.a > 0.0) c = mix(c, mix(vWarn.rgb, vec3(0.012), step(0.45, fract(u * 5.0 + v * 0.6))), smoothstep(0.0, 0.6, vWarn.a) * 0.9);
+    if (vGlow.a > 0.0) skinGlow = 0.8 * smoothstep(0.12, 0.05, abs(fract(u * 7.0) - 0.5)) * smoothstep(0.1, 0.03, abs(v - 0.6));
     skinFuzz = 0.5 * vFeather;
   } else {
     vec3 fin = mix(coat, dark, 0.35 + 0.4 * u) * (0.85 + 0.15 * sin(v * 60.0) * u);
@@ -409,6 +478,18 @@ export function creatureMaterial(morphs: THREE.Texture, vertices: number, shared
   totalEmissiveRadiance += tip * pow(edge, 2.5) * skinFuzz * sky * 0.55 + diffuseColor.rgb * 0.035;
   // Daylight glows through a wing from its far side.
   if (vSkin.x > 8.5 && vSkin.x < 9.5) totalEmissiveRadiance += diffuseColor.rgb * mix(vec3(1.25, 0.85, 0.7), vec3(0.9), vFeather) * sky * 0.6;
+  // So it does through a sail.
+  if (vMore.y > 0.0 && vSkin.x > 7.5 && vSkin.x < 8.5) totalEmissiveRadiance += diffuseColor.rgb * sky * 0.35 * smoothstep(0.02, 0.15, vMore.y);
+  if (vGlow.a > 0.0) {
+    // Living light: brightest after dark, a tint by day.
+    float day = 0.0;
+#if NUM_DIR_LIGHTS > 0
+    for (int i = 0; i < NUM_DIR_LIGHTS; i++) day += directionalLights[i].color.r;
+#endif
+    float dark = 1.0 - smoothstep(0.5, 1.9, day);
+    float lit = min(1.0, skinGlow) * vGlow.a;
+    totalEmissiveRadiance += (vGlow.rgb * lit + 0.05 * lit * lit) * mix(0.3, 2.3, dark) + vGlow.rgb * vGlow.a * dark * 0.07;
+  }
   // The glint in the eye.
   if (vSkin.x > 3.5 && vSkin.x < 4.5) totalEmissiveRadiance += vec3(0.9) * smoothstep(0.93, 0.975, dot(normal, normalize(toEye + vec3(-0.35, 0.75, 0.0)))) * (0.25 + sky);
 }`,
@@ -417,7 +498,7 @@ export function creatureMaterial(morphs: THREE.Texture, vertices: number, shared
   return mat;
 }
 
-/** Soft dark patch under each animal, softer and wider the higher it flies. */
+/** Soft dark patch under each animal, softer and wider the higher it flies; at night a glowing one lights the ground instead. */
 export function shadowMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
@@ -428,9 +509,9 @@ export function shadowMaterial(): THREE.ShaderMaterial {
     vertexShader: /* glsl */ `
 attribute vec4 iPos;
 attribute vec4 iBody; // half width, half length, ground slope along x and z
-attribute float iFade;
+attribute vec4 iFade; // strength, then the colour of the light it sheds
 varying vec2 vUv;
-varying float vFade;
+flat varying vec4 vFade;
 void main() {
   vUv = position.xz;
   vFade = iFade;
@@ -443,11 +524,11 @@ void main() {
 }`,
     fragmentShader: /* glsl */ `
 varying vec2 vUv;
-varying float vFade;
+flat varying vec4 vFade;
 void main() {
   float d = dot(vUv, vUv);
   if (d > 1.0) discard;
-  gl_FragColor = vec4(0.0, 0.0, 0.0, vFade * (1.0 - d) * (1.0 - d * 0.5));
+  gl_FragColor = vec4(vFade.yzw, vFade.x * (1.0 - d) * (1.0 - d * 0.5));
 }`,
   });
 }

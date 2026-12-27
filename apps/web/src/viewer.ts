@@ -5,15 +5,15 @@
  */
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { TICKS_PER_DAY, worldDate, type Replay, type World } from '@genesis/engine';
+import { TICKS_PER_DAY, worldDate, type Replay, type Spell, type World } from '@genesis/engine';
 import { CreatureLayer, type Playback } from './creatures.ts';
 import { FloraLayer } from './flora.ts';
-import { GroundMaps, groundMaterial, sceneHeights, terrainGeometry } from './ground.ts';
+import { GroundMaps, groundMaterial, scarKey, sceneHeights, standing, terrainGeometry } from './ground.ts';
 import { makePost, type Post } from './post.ts';
 import { makeAir, makeSea, makeSky, type Sea } from './scenery.ts';
 import { surfaceTextures } from './textures.ts';
 import { Vfx, smokeColumns } from './vfx.ts';
-import { Weather } from './weather.ts';
+import { Weather, spellPlace } from './weather.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
@@ -27,6 +27,7 @@ const QUALITY: Record<Quality, { triangles: number; pixelRatio: number; shadow: 
 const TMP = new THREE.Color();
 const REVEAL = new THREE.Vector3();
 const SPOT = new THREE.Vector3();
+const HEAT = new THREE.Vector4();
 
 /** The renderer's own filmic curve (ACES, as three.js applies it), for colours it does not reach. */
 function toneCurve(col: THREE.Color, exposure: number): void {
@@ -197,11 +198,12 @@ export class Viewer {
     const size = world.size;
     // Mountains keep their height when the map around the founding island grows.
     this.hscale = (world.geo?.base.size ?? size) * 0.3;
-    const key = `${world.seed}:${size}:${world.stat.revision}:${this.quality}`;
+    const key = `${world.seed}:${size}:${world.stat.revision}:${this.quality}:${scarKey(world)}`;
     if (key !== this.builtFor) {
       this.buildTerrain(world);
       this.builtFor = key;
     }
+    this.maps!.uniforms.uSpell.value = this.vfx.places;
     this.maps!.paint(world);
     this.buildFlora(world);
     this.buildWeather(world);
@@ -364,7 +366,8 @@ export class Viewer {
       this.flora = new FloraLayer(this.scene, this.quality);
       this.floraQuality = this.quality;
     }
-    this.flora!.build(world, (cell) => this.groundY(world, cell), 1);
+    // Trees are down where the ground has just split or been struck.
+    this.flora!.build({ ...world, vegetation: standing(world) }, (cell) => this.groundY(world, cell), 1);
   }
 
   /** Clouds, storms, fires and the volcano, all as the checkpoint has them. */
@@ -380,12 +383,71 @@ export class Viewer {
       this.flashLight.dispose();
       this.flashLight = undefined;
     }
-    if (world.storms.some((s) => s.power >= 0.5)) {
+    if (world.storms.some((s) => s.power >= 0.5) || world.spells.some((s) => s.kind === 'thunder' || ((s.kind === 'hurricane' || s.kind === 'deluge') && s.power >= 0.5))) {
       this.flashLight = new THREE.PointLight(0xb9c8ff, 0, 0, 1.3);
       this.scene.add(this.flashLight);
     }
   }
 
+
+  /** What a spell does to the light: an impact winter dims the whole world, the others only when the camera is in among them. */
+  private underSpells(world: World, tick: number, day: number): void {
+    const a = this.air;
+    const fog = this.scene.fog as THREE.FogExp2;
+    const at = this.controls.target;
+    const light = 0.12 + 0.88 * day;
+    let dim = 1;
+    let sky = false;
+    const tint = (horizon: number, top: number, k: number, thicker: number) => {
+      a.uHorizon.value.lerp(TMP.setHex(horizon).multiplyScalar(light), k);
+      a.uTop.value.lerp(TMP.setHex(top).multiplyScalar(light), k);
+      a.uGlow.value.multiplyScalar(1 - k * 0.8);
+      a.uFogDensity.value *= 1 + thicker * k;
+      sky = true;
+    };
+    for (const s of world.spells) {
+      const p = spellPlace(s, tick, world.tick, world.size);
+      if (p.k <= 0) continue;
+      if (s.kind === 'winter') {
+        // Dust shuts out most of the sun, and what gets through is brown.
+        tint(0x857b70, 0x524c46, 0.95 * p.k, 1.5);
+        this.sun.color.lerp(TMP.setHex(0xc98f6a), 0.6 * p.k);
+        this.hemi.color.lerp(TMP.setHex(0x8a8480), 0.8 * p.k);
+        this.hemi.intensity *= 1 - 0.35 * p.k;
+        a.uAurora.value *= 1 - p.k;
+        dim *= 1 - 0.68 * p.k;
+        continue;
+      }
+      const near = THREE.MathUtils.smoothstep(1.15 - Math.hypot(at.x - p.x, at.z - p.z) / s.r, 0, 0.5) * (1 - THREE.MathUtils.smoothstep(this.camera.position.distanceTo(at), s.r * 1.2, s.r * 4.5)) * p.k;
+      if (near <= 0) continue;
+      if (s.kind === 'blizzard') {
+        tint(0xc9d3de, 0x9dabbb, 0.85 * near, 2.6);
+        dim *= 1 - 0.55 * near;
+      } else if (s.kind === 'hurricane' || s.kind === 'deluge' || s.kind === 'thunder') {
+        const purple = s.kind === 'thunder';
+        tint(purple ? 0x54506a : 0x66727c, purple ? 0x2a2840 : 0x39444f, 0.75 * near, purple ? 0.4 : 1.2);
+        dim *= 1 - 0.5 * near;
+      } else if (s.kind === 'heatwave') {
+        tint(0xf0d9a4, 0x9db4bd, 0.8 * near, 0.7);
+        this.sun.color.lerp(TMP.setHex(0xffe2a6), 0.7 * near);
+        dim *= 1 + 0.35 * near;
+      } else if (s.kind === 'plague') tint(0x98a56c, 0x55664a, 0.6 * near, 0.9);
+      else if (s.kind === 'blight') tint(0xb7a184, 0x7f8078, 0.45 * near, 0.4);
+    }
+    this.sun.intensity *= dim;
+    a.uSunCol.value.copy(this.sun.color).multiplyScalar(Math.min(1.2, 0.15 + 0.85 * dim));
+    if (!sky) return;
+    fog.color.copy(a.uHorizon.value);
+    if (!this.post) toneCurve(fog.color, this.renderer.toneMappingExposure);
+    fog.density = a.uFogDensity.value;
+  }
+
+  /** Where a spell stands on screen now, in cells. */
+  spellAt(s: Spell): { x: number; y: number } {
+    if (!this.world) return { x: s.x, y: s.y };
+    const p = spellPlace(s, this.shownTick, this.world.tick, this.world.size);
+    return { x: p.x + this.world.size / 2, y: p.z + this.world.size / 2 };
+  }
 
   /** Light the scene for the checkpoint's time of day (or neutral daylight if requested). */
   private applyTimeOfDay(world: World, tick = world.tick): void {
@@ -427,6 +489,7 @@ export class Viewer {
     // Straight to the screen, three.js adds fog after the tone curve; bend its colour the same way.
     if (!this.post) toneCurve(fog.color, this.renderer.toneMappingExposure);
     fog.density = density;
+    if (world.spells.length) this.underSpells(world, tick, day);
     this.weather.aim(a.uSunDir.value, day);
     if (this.post) this.post.night = 1 - day;
     // The shadow map is only redrawn once the sun has moved enough to notice.
@@ -437,20 +500,24 @@ export class Viewer {
     }
   }
 
-  /** Move the camera to look at a cell and drop a marker on it. */
-  focus(x: number, y: number, zoom = true): void {
+  /** Move the camera to look at a cell and drop a marker on it. With `reach`, stand back far enough to see something that wide instead. */
+  focus(x: number, y: number, zoom = true, reach = 0): void {
     if (!this.world) return;
     const size = this.world.size;
+    x = Math.round(x);
+    y = Math.round(y);
+    this.intro = undefined;
     const i = Math.min(size - 1, Math.max(0, y)) * size + Math.min(size - 1, Math.max(0, x));
     const gy = Math.max(0, this.groundY(this.world, i));
     const to = new THREE.Vector3(x - size / 2, gy, y - size / 2);
     this.marker.position.set(to.x, gy + 0.6, to.z);
     this.marker.scale.setScalar(Math.max(1, size / 200));
-    this.marker.visible = true;
+    this.marker.visible = reach === 0;
     if (zoom) {
       const offset = this.camera.position.clone().sub(this.controls.target);
       const want = size * 0.28;
-      if (offset.length() > want) offset.setLength(want);
+      if (reach > 0) offset.setLength(Math.min(this.controls.maxDistance, Math.max(size * 0.16, reach * (2.5 + 1.6 * Math.max(0, 1 - this.camera.aspect)))));
+      else if (offset.length() > want) offset.setLength(want);
       this.focusAnim = { from: this.controls.target.clone(), to, t: 0 };
       (this.focusAnim as { offset?: THREE.Vector3 }).offset = offset;
     }
@@ -588,7 +655,9 @@ export class Viewer {
       this.air.uTime.value = this.time;
       if (this.world) {
         this.weather.update(dt, this.shownTick, this.world.tick, this.camera);
-        this.vfx.update(this.time);
+        this.vfx.update(this.time, this.shownTick);
+        // A spell's light depends on where the camera is, even when nothing else is changing.
+        if (this.world.spells.length && (this.daylight || !this.creatures?.playback)) this.applyTimeOfDay(this.world, this.shownTick);
       }
       const watched = this.selected;
       const c = this.creatures;
@@ -626,14 +695,24 @@ export class Viewer {
 
   /** Tell the last pass where on screen the air over fresh lava shimmers. */
   private aimHeat(post: Post): void {
-    const h = this.vfx.heat;
+    let h = this.vfx.heat;
     post.heat.w = 0;
-    if (h.w <= 0 || !this.world) return;
+    if (!this.world) return;
+    let reach = this.world.stat.volcano.r * 0.9;
+    if (h.w <= 0) {
+      // Failing lava, the hot air of a heatwave.
+      const s = this.world.spells.find((q) => q.kind === 'heatwave');
+      if (!s) return;
+      const p = spellPlace(s, this.shownTick, this.world.tick, this.world.size);
+      h = HEAT.set(p.x, 10, p.z, p.k * 1.3);
+      reach = s.r;
+      if (h.w <= 0) return;
+    }
     const p = SPOT.set(h.x, h.y, h.z);
     const away = p.distanceTo(this.camera.position);
     p.project(this.camera);
     if (p.z > 1) return;
-    post.heat.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5, Math.min(0.6, (this.world.stat.volcano.r * 0.9) / away), h.w);
+    post.heat.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5, Math.min(0.6, reach / away), h.w);
   }
 
   /** Hills can stand between the camera and what it circles; lift it over them rather than look at their insides. */

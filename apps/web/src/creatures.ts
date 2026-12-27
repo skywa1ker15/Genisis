@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import { ACT_NAMES, Act, GENES, Gene, REPLAY_EMPTY, REPLAY_NEW, Water, type Replay, type ReplayLook, type World } from '@genesis/engine';
 import { GENE_TRAITS, Joint, Trait, creatureModel, type Model } from './creature-models.ts';
 import { LOOK_ROW, LOOK_TEXELS, POSE_FLOATS, creatureMaterial, shadowMaterial, wakeMaterial, type CreatureUniforms } from './creature-shader.ts';
+import { glowHue, hornForms, novelty, warningColour } from './portrait.ts';
 import type { Quality } from './viewer.ts';
 
 const FRAMES_PER_SECOND = 2.2;
@@ -54,6 +55,8 @@ const enum Ease {
   SlopeZ = 12,
 }
 const EASED = 13;
+/** Numbers per ground patch: place, size and slope, strength and colour. */
+const PATCH = 12;
 
 export interface Playback {
   tick: number;
@@ -102,6 +105,9 @@ export class CreatureLayer {
   private build: Float32Array;
   private swim: Float32Array;
   private wing: Float32Array;
+  /** The colour each creature lights the ground with after dark. */
+  private light: Float32Array;
+  private lamps: THREE.DirectionalLight[] | null = null;
   private t = 0;
   private hold = 0;
   private applied = -1;
@@ -152,6 +158,7 @@ export class CreatureLayer {
     this.build = new Float32Array(n * 4).fill(0.5);
     this.swim = new Float32Array(n);
     this.wing = new Float32Array(n);
+    this.light = new Float32Array(n * 3);
     this.validFrom = new Uint8Array(n);
     for (let s = 0; s < n; s++) {
       this.gait[s] = ((s * 0.618) % 1) * Math.PI * 2;
@@ -211,6 +218,10 @@ export class CreatureLayer {
           swim: g[Gene.Swim],
           wing: g[Gene.Wing],
           neck: g[Gene.Neck],
+          horn: g[Gene.Horn],
+          venom: g[Gene.Venom],
+          glow: g[Gene.Glow],
+          sail: g[Gene.Sail],
         });
       }
     }
@@ -232,11 +243,11 @@ export class CreatureLayer {
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([x0, 0, z0, x0, 0, z1, x1, 0, z0, x1, 0, z1]), 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
     geo.setIndex([0, 1, 2, 2, 1, 3]);
-    const data = new THREE.InstancedInterleavedBuffer(new Float32Array(room * 9), 9);
+    const data = new THREE.InstancedInterleavedBuffer(new Float32Array(room * PATCH), PATCH);
     data.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('iPos', new THREE.InterleavedBufferAttribute(data, 4, 0));
     geo.setAttribute('iBody', new THREE.InterleavedBufferAttribute(data, 4, 4));
-    if (fade) geo.setAttribute('iFade', new THREE.InterleavedBufferAttribute(data, 1, 8));
+    if (fade) geo.setAttribute('iFade', new THREE.InterleavedBufferAttribute(data, 4, 8));
     geo.instanceCount = 0;
     geo.userData = { data, room };
     const mesh = new THREE.Mesh(geo, material);
@@ -270,10 +281,24 @@ export class CreatureLayer {
     w[Trait.Biped] = biped;
     w[Trait.LongNeck] = g(l.neck) * (1 - 0.45 * swim) * (1 - 0.5 * biped) * (0.55 + 0.45 * adult);
     w[Trait.Young] = 1 - adult;
-    w[Trait.Tail] = g(l.tail) * (1 - 0.8 * swim) * (1 - 0.8 * biped);
-    w[Trait.Armor] = ramp(0.1, 0.9, g(l.armor)) * grownUp * (1 - 0.6 * biped);
-    w[Trait.Antlers] = ramp(0.25, 0.85, crest) * (1 - hunter) * (1 - biped) * (1 - 0.85 * swim) * grownUp;
-    w[Trait.Ridge] = ramp(0.2, 0.9, crest) * Math.max(hunter, biped * 0.8, swim * 0.6) * grownUp;
+    w[Trait.Tail] = 1.4 * Math.pow(g(l.tail), 1.2) * (1 - 0.8 * swim) * (1 - 0.8 * biped);
+    w[Trait.Armor] = 1.3 * ramp(0.08, 0.85, g(l.armor)) * grownUp * (1 - 0.6 * biped);
+    w[Trait.Antlers] = 1.15 * ramp(0.2, 0.8, crest) * (1 - hunter) * (1 - biped) * (1 - 0.85 * swim) * grownUp;
+    w[Trait.Ridge] = 1.5 * ramp(0.15, 0.85, crest) * Math.max(hunter, biped * 0.8, swim * 0.6) * grownUp;
+    // Novelties: horns in one of four forms, a sail along the back, a sting in the tail.
+    const horn = novelty(l.horn) * 1.15 * grownUp;
+    if (horn > 0) {
+      const form = hornForms(g(l.pattern), g(l.build), g(l.diet), wing);
+      w[Trait.Ram] = horn * form.ram;
+      w[Trait.Spike] = horn * form.spike;
+      w[Trait.Rack] = horn * form.rack;
+      w[Trait.Tusk] = horn * form.tusk;
+      w[Trait.Antlers] *= 1 - Math.min(1, horn * 1.5); // they grow in place of a grazer's crest
+    }
+    w[Trait.Sail] = novelty(l.sail) * 1.1 * (0.35 + 0.65 * adult);
+    const venom = novelty(l.venom);
+    const glow = novelty(l.glow);
+    w[Trait.Sting] = venom * (1 - 0.8 * swim) * (1 - 0.7 * biped) * (0.4 + 0.6 * adult);
 
     const m = this.model;
     const j = Float32Array.from(m.base.joints);
@@ -301,13 +326,27 @@ export class CreatureLayer {
 
     const o = slot * LOOK_TEXELS * 4;
     const D = this.lookData;
-    D.set(w, o);
+    D.set(w.subarray(0, 12), o);
+    D.set(w.subarray(12, GENE_TRAITS), o + 48);
+    D[o + 54] = venom;
+    D[o + 55] = glow;
     D.set(j.subarray(0, 23), o + 12);
     D[o + 35] = belly;
     D.set([this.a.r, this.a.g, this.a.b, p, this.b.r, this.b.g, this.b.b, hunter, bend, tilt, seed, ramp(0.3, 0.5, crest + 0.25 * (1 - g(l.armor)) - 0.1)], o + 36);
+    if (venom > 0) {
+      const [h, s, v] = warningColour(l.hue / 255);
+      this.a.setHSL(h, s, v);
+      D.set([this.a.r, this.a.g, this.a.b], o + 56);
+    }
+    const light3 = slot * 3;
+    if (glow > 0) {
+      this.a.setHSL(glowHue(l.hue / 255), 1, 0.55);
+      D.set([this.a.r, this.a.g, this.a.b], o + 60);
+      this.light.set([this.a.r * glow, this.a.g * glow, this.a.b * glow], light3);
+    } else this.light.fill(0, light3, light3 + 3);
     this.looks.needsUpdate = true;
 
-    this.scale[slot] = (0.75 + 0.95 * Math.sqrt(mass)) * (0.45 + 0.55 * adult) * this.unit;
+    this.scale[slot] = (0.45 + 1.2 * Math.sqrt(mass)) * (0.45 + 0.55 * adult) * this.unit;
     this.swim[slot] = swim;
     this.wing[slot] = wing;
     const q = slot * 4;
@@ -628,6 +667,15 @@ export class CreatureLayer {
     const wd = wake.data.array as Float32Array;
     const arrays = this.levels.map((l) => l.poses.array as Float32Array);
     const rooms = this.levels.map((l) => l.room);
+    if (!this.lamps) {
+      const found: THREE.DirectionalLight[] = [];
+      this.scene.traverse((o) => (o as THREE.DirectionalLight).isDirectionalLight && found.push(o as THREE.DirectionalLight));
+      this.lamps = found;
+    }
+    let sun = 0;
+    for (const l of this.lamps) if (l.visible) sun += l.color.r * l.intensity;
+    const dark = 1 - ramp(0.5, 1.9, sun);
+    const glows = this.light;
     let ns = 0;
     let nw = 0;
     let wantNear = 0;
@@ -667,7 +715,7 @@ export class CreatureLayer {
       if (wet < 0.5 && px > 1.5) {
         const up = this.py[s] - Math.max(0, this.ground[s]);
         const spread = 1 + 0.9 * P[o + 14];
-        const at = ns++ * 9;
+        const at = ns++ * PATCH;
         sd[at] = P[o];
         sd[at + 1] = Math.max(0, this.ground[s]) + 0.05 + 0.015 * scale;
         sd[at + 2] = P[o + 2];
@@ -677,9 +725,18 @@ export class CreatureLayer {
         sd[at + 6] = P[o + 6];
         sd[at + 7] = P[o + 7];
         sd[at + 8] = 0.6 / (1 + up * 0.12);
+        const l = s * 3;
+        const lit = dark * Math.max(glows[l], glows[l + 1], glows[l + 2]);
+        sd[at + 9] = glows[l] * dark;
+        sd[at + 10] = glows[l + 1] * dark;
+        sd[at + 11] = glows[l + 2] * dark;
+        if (lit > 0) {
+          sd[at + 4] *= 1 + 1.6 * lit;
+          sd[at + 5] *= 1 + 0.9 * lit;
+        }
       }
       if (wet > 0.3 && k < 2 && nw < wake.room) {
-        const at = nw++ * 9;
+        const at = nw++ * PATCH;
         wd[at] = P[o];
         wd[at + 1] = this.py[s] + 0.06;
         wd[at + 2] = P[o + 2];

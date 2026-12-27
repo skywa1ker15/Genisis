@@ -11,7 +11,7 @@ const isWater = (w: World, i: number) => w.stat.water[i] === Water.Ocean || w.st
 
 /** A plain small grazer, with changes. */
 function genome(over: Partial<Record<number, number>> = {}): number[] {
-  const g = new Array<number>(GENES).fill(128);
+  const g = new Array<number>(GENES).fill(128).fill(0, 24); // no novelties
   Object.assign(g, { [Gene.Size]: 80, [Gene.Diet]: 10, [Gene.Armor]: 10, [Gene.Swim]: 0, [Gene.Wing]: 0, [Gene.Neck]: 0 }, over);
   return g;
 }

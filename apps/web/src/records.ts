@@ -15,8 +15,9 @@ export async function getJson<T>(path: string): Promise<T> {
 
 /** A small glyph per kind of event, so a list can be scanned at a glance. */
 export const EVENT_ICONS: Record<string, string> = {
-  speciation: '🧬', evolution: '🧬', hybrid: '⨯', extinction: '✝', adaptation: '🐾', eruption: '🌋', volcano_rumble: '〰', new_era: '✦', genesis: '✦', life_begins: '🌱', wildfire: '🔥', storm: '🌀',
+  speciation: '🧬', evolution: '🧬', hybrid: '⨯', extinction: '✝', adaptation: '🐾', eruption: '🌋', volcano_rumble: '〰', new_era: '✦', genesis: '✦', life_begins: '🌱', wildfire: '🔥', storm: '⛈',
   drought_start: '☀', drought_end: '🌧', population_boom: '▲', population_decline: '▼', new_year: '◎', census: '#', season: '◐', recovery: '🌱', land_growth: '⛰', islet: '🏝', land_bridge: '🌉',
+  hurricane: '🌀', blizzard: '❄️', heatwave: '🌡️', deluge: '☔', thunder: '⚡', plague: '☣️', blight: '🥀', bloom: '🌸', meteor: '☄️', earthquake: '💥', tsunami: '🌊', climate_shift: '🌍', strangers: '🛶', novelty: '✨', freak: '🐣',
 };
 
 // ------------------------------------------------------------------- eras ---
@@ -57,6 +58,10 @@ export const PLAN_GENES: { gene: number; plan: string; noun: string; /** Mean (o
   { gene: Gene.Swim, plan: 'swimmer', noun: 'swimming', at: 107 },
   { gene: Gene.Wing, plan: 'flyer', noun: 'wing', at: 111, also: ' on a light body without heavy armour' },
   { gene: Gene.Neck, plan: 'long-necked', noun: 'neck', at: 107 },
+  { gene: Gene.Horn, plan: 'horned', noun: 'horns', at: 90 },
+  { gene: Gene.Venom, plan: 'venomous', noun: 'venom', at: 90 },
+  { gene: Gene.Glow, plan: 'glowing', noun: 'living light', at: 90 },
+  { gene: Gene.Sail, plan: 'sail-backed', noun: 'sails', at: 90 },
 ];
 /** Below this (of 255) a body-plan gene has no visible effect worth a line. */
 export const PLAN_VISIBLE = 13;

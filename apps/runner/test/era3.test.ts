@@ -11,7 +11,7 @@ import { FileStore, runDaily as runAt, type EventRow } from '../src/github.ts';
 import { HistoryStore, type HistoryIndex } from '../src/history.ts';
 
 /** These tests count ticks at the original pace, which keeps them short. */
-const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ pace: TICKS_PER_REAL_HOUR, ...o });
+const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ chance: false, pace: TICKS_PER_REAL_HOUR, ...o });
 
 const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 11, 1, 4, 17);
@@ -86,7 +86,7 @@ describe('carrying an era 2 island into era 3', () => {
     const e2 = index.years.find((y) => y.era === 2)!.file;
     expect(readFileSync(join(state, 'history', e2)).equals(readFileSync(join(before, 'history', e2)))).toBe(true);
     const all = [...a, ...b];
-    for (let k = 1; k < all.length; k++) expect(all[k].pop).toBe(all[k - 1].pop + all[k].births - all[k].deaths);
+    for (let k = 1; k < all.length; k++) expect(all[k].pop).toBe(all[k - 1].pop + all[k].births + (all[k].arrived ?? 0) - all[k].deaths);
     expect(b[0].partial).toBeUndefined();
     expect(b[0].events.some((e) => e.type === 'new_era')).toBe(true);
   });

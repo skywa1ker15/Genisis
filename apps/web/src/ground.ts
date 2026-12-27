@@ -4,9 +4,10 @@
  * freshly risen), and the surface shader that turns those maps into grass, sand, rock and water.
  */
 import * as THREE from 'three';
-import { SEA_LEVEL, Water, biomeAt, lavaGlow, seasonalOffset, valueNoise, worldDate, type World } from '@genesis/engine';
+import { DAYS_PER_YEAR, SEA_LEVEL, TICKS_PER_DAY, Water, biomeAt, climateOffset, hash2, lavaGlow, seasonalOffset, valueNoise, worldDate, type Scar, type World } from '@genesis/engine';
 import { AIR_GLSL, DEPTH_RANGE, OPAQUE_DEPTH, SHORE_RANGE, tierDefine, type Air, type Tier } from './scenery.ts';
 import type { SurfaceTextures } from './textures.ts';
+import { GROUND_SPELLS, groundSpells, veilCode } from './vfx.ts';
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
@@ -34,7 +35,32 @@ export function sceneHeights(world: World, hscale: number): Float32Array<ArrayBu
       }
     }
   }
+  for (const c of world.scars) if (c.kind === 'crater') dig(world, out, c, hscale);
   return out;
+}
+
+/** How fresh a scar still looks: 1 when new, 0 once the years have worn it away. */
+const freshness = (world: World, c: Scar, years = 10) => clamp01(1 - (world.tick - c.tick) / (TICKS_PER_DAY * DAYS_PER_YEAR * years));
+
+/** Which scars shape the terrain; the mesh is rebuilt when this changes. */
+export const scarKey = (world: World): string => world.scars.filter((c) => c.kind === 'crater').map((c) => `${c.x},${c.y},${Math.ceil(freshness(world, c, 14) * 7)}`).join(';');
+
+/** A bowl with a raised rim, slumping back as the years pass. Drawing only: the simulation keeps its own heights. */
+function dig(world: World, out: Float32Array, c: Scar, hscale: number): void {
+  const { size, stat } = world;
+  const keep = freshness(world, c, 14);
+  if (keep <= 0) return;
+  const deep = Math.min(c.r * 0.28, hscale * 0.08) * keep;
+  const reach = c.r * 1.7;
+  for (let y = Math.max(0, Math.ceil(c.y - reach)); y <= Math.min(size - 1, c.y + reach); y++) {
+    for (let x = Math.max(0, Math.ceil(c.x - reach)); x <= Math.min(size - 1, c.x + reach); x++) {
+      const i = y * size + x;
+      if (stat.water[i] === Water.Ocean) continue;
+      const d = (Math.hypot(x - c.x, y - c.y) / c.r) * (0.94 + 0.12 * valueNoise(c.tick, x / 6, y / 6));
+      const h = d < 1 ? -1 + 1.45 * d ** 4 : 0.45 * clamp01((1.7 - d) / 0.7) ** 2.4;
+      out[i] = Math.max(0.35, out[i] + h * deep);
+    }
+  }
 }
 
 // ------------------------------------------------------------------ mesh ---
@@ -436,6 +462,8 @@ const P = {
   moor: lin(0x7c6470),
   alpine: lin(0x86a552),
   silt: lin(0x8b7a5a),
+  ejecta: lin(0xd6c8ae),
+  salt: lin(0xdcd8c8),
   seabed: lin(0xc9bd93),
   seaMud: lin(0x5a6660),
   weed: lin(0x3c5a26),
@@ -456,6 +484,10 @@ export class GroundMaps {
     tMat2: { value: null as THREE.Texture | null },
     uSize: { value: 1 },
     uLava: { value: 0 },
+    /** Spells over the ground (x, z, reach, strength) and what each one is; the places are shared with vfx.ts. */
+    uSpell: { value: Array.from({ length: GROUND_SPELLS }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    uSpellKind: { value: new Array<number>(GROUND_SPELLS).fill(0) },
+    uSpells: { value: 0 },
   };
   /** The sea's own map (see makeSea). */
   sea!: THREE.DataTexture;
@@ -501,7 +533,13 @@ export class GroundMaps {
     const { size } = world;
     const s = world.stat;
     const date = worldDate(world.tick);
-    const seasonT = seasonalOffset(date.yearPhase);
+    // The snow line follows the season, the long swing of the climate and any impact winter. A blizzard's own snow is laid by the shader, because it moves.
+    const seasonT = seasonalOffset(date.yearPhase) + climateOffset(world);
+    const over = groundSpells(world);
+    this.uniforms.uSpells.value = over.length;
+    this.uniforms.uSpellKind.value = Array.from({ length: GROUND_SPELLS }, (_, i) => (over[i] ? veilCode(over[i]) : 0));
+    const marks = scarMarks(world);
+    const plants = standing(world, marks);
     const autumn = date.seasonIndex === 2 ? 1 : date.seasonIndex === 3 ? 0.35 : 0;
     const winter = date.seasonIndex === 3 ? 1 : 0;
     const glow = lavaGlow(world);
@@ -536,7 +574,7 @@ export class GroundMaps {
         const i = y * size + x;
         const k = (gy * m + gx) * 4;
         const w = s.water[i];
-        const v = world.vegetation[i] / 255;
+        const v = plants[i] / 255;
         const t = s.baseTemp[i];
         const now = t + seasonT;
         let sand = 0;
@@ -671,6 +709,34 @@ export class GroundMaps {
             grass *= 1 - f;
             floor *= 1 - f;
           }
+          if (marks) {
+            // What still grows, or has grown back, hides the scar.
+            const bare = 1 - Math.min(0.92, v * 1.9);
+            const pale = (marks.pale[i] / 255) * bare;
+            const dark = (marks.dark[i] / 255) * bare;
+            if (pale > 0) {
+              mix(P.ejecta, pale * 0.95);
+              sand = Math.max(sand * (1 - pale), pale * 0.5);
+              rock *= 1 - pale;
+              grass *= 1 - pale;
+              floor *= 1 - pale;
+            }
+            if (dark > 0) {
+              mix(P.char, dark * 0.95);
+              basalt = Math.max(basalt, dark * 0.85);
+              sand *= 1 - dark;
+              grass *= 1 - dark;
+              floor *= 1 - dark;
+            }
+            if (marks.salt[i]) {
+              const f = (marks.salt[i] / 255) * (1 - Math.min(0.75, v * 1.2));
+              mix(P.salt, f * 0.85);
+              sand = Math.max(sand, f * 0.6);
+              grass *= 1 - f;
+              floor *= 1 - f;
+            }
+            if (marks.heat[i]) heat = marks.heat[i] / 255;
+          }
           // Snow follows today's temperature, so the snow line moves with the seasons.
           if (now < 1) snow = clamp01((1 - now) / 6);
           if (world.burnFlag[i]) {
@@ -743,6 +809,99 @@ function rawLand(world: World): { kind: Uint8Array; amount: Uint8Array } | null 
   return { kind, amount };
 }
 
+/** What upheavals have left on the ground: scorched rock, thrown-up pale rock, salt, and embers in the newest craters. */
+function scarMarks(world: World): { dark: Uint8Array; pale: Uint8Array; salt: Uint8Array; heat: Uint8Array } | null {
+  const scars = world.scars.filter((c) => freshness(world, c) > 0);
+  if (!scars.length) return null;
+  const { size, stat } = world;
+  const n = size * size;
+  const out = { dark: new Uint8Array(n), pale: new Uint8Array(n), salt: new Uint8Array(n), heat: new Uint8Array(n) };
+  const lay = (map: Uint8Array, i: number, v: number) => {
+    const q = Math.round(255 * clamp01(v));
+    if (q > map[i]) map[i] = q;
+  };
+  const each = (c: Scar, reach: number, visit: (i: number, dx: number, dy: number, dist: number) => void) => {
+    for (let y = Math.max(0, Math.ceil(c.y - reach)); y <= Math.min(size - 1, c.y + reach); y++) {
+      for (let x = Math.max(0, Math.ceil(c.x - reach)); x <= Math.min(size - 1, c.x + reach); x++) {
+        const dx = x - c.x;
+        const dy = y - c.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist <= reach && stat.water[y * size + x] === Water.Land) visit(y * size + x, dx, dy, dist);
+      }
+    }
+  };
+  let inland: Float32Array | undefined; // cells from the sea
+  for (const c of scars) {
+    const fresh = freshness(world, c);
+    const k = Math.min(1, fresh * 1.6);
+    if (c.kind === 'crater') {
+      const ember = clamp01(1 - (world.tick - c.tick) / (TICKS_PER_DAY * 25));
+      each(c, c.r * 3.4, (i, dx, dy, dist) => {
+        const x = dx + c.x;
+        const y = dy + c.y;
+        const d = (dist / c.r) * (0.94 + 0.12 * valueNoise(c.tick, x / 6, y / 6));
+        // The bowl: burnt black, greyer up the wall.
+        if (d < 0.9) lay(out.dark, i, k * (0.95 - 0.35 * d * d) * clamp01((0.9 - d) * 9));
+        // The rim, thrown up in fresh pale rock, and rays of it flung outward.
+        lay(out.pale, i, k * 1.25 * clamp01(1 - Math.abs(d - 0.99) / 0.17));
+        if (d > 1) {
+          const l = dist || 1;
+          const spoke = valueNoise(c.tick ^ 0x51, (dx / l) * 7 + 30, (dy / l) * 7 + 30);
+          const fall = clamp01((3.4 - d) / 2.4);
+          lay(out.pale, i, k * fall * clamp01((spoke - 0.56) * 7) * 0.9);
+          lay(out.dark, i, k * clamp01((1.9 - d) / 0.9) * 0.55 * clamp01((0.6 - spoke) * 4));
+        }
+        if (ember > 0 && d < 0.75) lay(out.heat, i, 0.4 * ember * clamp01((0.75 - d) * 2.5) * clamp01((valueNoise(c.tick ^ 0x7, x / 5, y / 5) - 0.52) * 5));
+      });
+    } else if (c.kind === 'rift') {
+      // A crack that jinks along one line and throws off side cracks.
+      const turn = hash2(c.x, c.y, c.tick & 0xffff) * Math.PI;
+      const ux = Math.cos(turn);
+      const uy = Math.sin(turn);
+      const half = Math.max(2.4, c.r * 0.085);
+      const zig = (u: number, salt: number, amp: number) => (valueNoise(c.tick ^ salt, u / 9 + 80, 3) - 0.5) * amp * 2 + (valueNoise(c.tick ^ salt, u / 2.6 + 80, 9) - 0.5) * amp * 0.6;
+      each(c, c.r * 1.15, (i, dx, dy) => {
+        const u = dx * ux + dy * uy;
+        const v = dy * ux - dx * uy;
+        const main = Math.abs(v - zig(u, 1, c.r * 0.16));
+        let off = main;
+        for (let b = 0; b < 4; b++) {
+          const from = c.r * (-0.6 + 0.4 * b);
+          const side = b % 2 ? 1 : -1;
+          const w = (v - zig(from, 1, c.r * 0.16)) * side;
+          if (w > 0 && w < c.r * 0.5) off = Math.min(off, Math.abs(u - from - w * 0.6 - zig(w + b * 31, 2, c.r * 0.07)) * 1.7 + (w / c.r) * 3);
+        }
+        const wide = half * clamp01(1.15 - (Math.abs(u) / c.r) ** 2);
+        lay(out.dark, i, k * 1.2 * clamp01((wide - off) / 1.1 + 0.35));
+        lay(out.pale, i, k * 0.9 * clamp01(1.4 - Math.abs(off - wide * 1.8) / (half * 0.9)) * clamp01((1.1 - Math.abs(u) / c.r) * 5));
+      });
+    } else {
+      // Ground the sea ran over: low, close to the shore, and stained with salt.
+      const salt = freshness(world, c, 5);
+      const reach = Math.min(44, 10 + c.r * 0.09);
+      const sea = (inland ??= distanceTo((i) => stat.water[i] === Water.Ocean, size, 48));
+      each(c, c.r + reach, (i, dx, dy) => {
+        const low = stat.height[i] - SEA_LEVEL;
+        if (low > 0.042 || sea[i] > reach) return;
+        const q = valueNoise(c.tick, (dx + 900) / 7, (dy + 900) / 7);
+        lay(out.salt, i, salt * clamp01((0.042 - low) * 45) * clamp01(1.3 - sea[i] / reach) * (0.55 + 0.6 * q));
+      });
+    }
+  }
+  return out;
+}
+
+/** Plants as they are drawn: thinned where a scar is still fresh, for the simulation does not fell the trees along a crack. */
+export function standing(world: World, marks = scarMarks(world)): Uint8Array {
+  if (!marks) return world.vegetation;
+  const out = world.vegetation.slice();
+  for (let i = 0; i < out.length; i++) {
+    const hit = Math.max(marks.dark[i], marks.pale[i] * 0.85);
+    if (hit) out[i] *= 1 - hit / 255;
+  }
+  return out;
+}
+
 /** Ground already burnt over by fires still alive: stripped of plants, within the fire's reach. */
 function burntGround(world: World): Uint8Array | null {
   if (!world.fires.length) return null;
@@ -799,6 +958,9 @@ uniform sampler2D tDetail;
 uniform sampler2D tWave;
 uniform float uSize;
 uniform float uLava;
+uniform vec4 uSpell[${GROUND_SPELLS}];
+uniform float uSpellKind[${GROUND_SPELLS}];
+uniform int uSpells;
 varying vec3 vWPos;
 ${AIR_GLSL}
 vec3 gNormal;
@@ -841,6 +1003,20 @@ const GROUND_SURFACE = /* glsl */ `
   float rock = clamp(m1.g * 1.15 + smoothstep(0.26, 0.5, steep + (nB.g - 0.5) * 0.18) * (1.0 - m2.r * 0.35), 0.0, 1.0);
   float basalt = m1.b;
   float snow = m1.a;
+  // Spells passing over: snow under a blizzard, plants gone brown, bleached ground, flowers.
+  float blight = 0.0;
+  float bleach = 0.0;
+  float bloom = 0.0;
+  for (int i = 0; i < ${GROUND_SPELLS}; i++) {
+    if (i >= uSpells) break;
+    vec4 s = uSpell[i];
+    float e = smoothstep(1.0, 0.74, length(gp - s.xy) / s.z + (nA.r - 0.5) * 0.45) * min(1.0, s.w * 1.15);
+    float kind = uSpellKind[i];
+    if (kind < 1.5) snow = max(snow, e * 0.95);
+    else if (kind > 2.5 && kind < 3.5) blight = max(blight, e);
+    else if (kind > 3.5 && kind < 4.5) bleach = max(bleach, e);
+    else if (kind > 4.5) bloom = max(bloom, e);
+  }
   float land = smoothstep(-0.1, 0.15, wp.y);
   gRough = 0.96;
   gEmis = vec3(0.0);
@@ -876,6 +1052,19 @@ const GROUND_SURFACE = /* glsl */ `
   bump += (turf.ba - 0.5) * 0.7 * bare * (1.0 - sand * 0.5);
 #endif
   base *= tone;
+  if (blight + bleach + bloom > 0.0) {
+    float growth = clamp(m2.r + m2.g, 0.0, 1.0);
+    base = mix(base, mix(vec3(0.085, 0.045, 0.020), vec3(0.26, 0.165, 0.07), nB.g) * mix(0.8, 1.2, mott), blight * growth * (0.55 + 0.45 * smoothstep(0.25, 0.6, nB.r)));
+    base = mix(base, vec3(0.62, 0.50, 0.30) * mix(0.85, 1.15, mott), bleach * 0.5 * land);
+    if (bloom > 0.0) {
+      // Drifts of one colour running into the next, each made of separate heads of flower.
+      vec4 heads = texture2D(tNoise, gp * 0.23);
+      float drift = nA.b;
+      vec3 petal = drift < 0.42 ? vec3(0.86, 0.13, 0.34) : drift < 0.52 ? vec3(0.95, 0.70, 0.80) : drift < 0.62 ? vec3(0.95, 0.52, 0.04) : vec3(0.42, 0.18, 0.82);
+      float patchy = smoothstep(0.34, 0.56, nB.g * 0.6 + nA.r * 0.4);
+      base = mix(base, petal, bloom * patchy * (0.35 + 0.6 * smoothstep(0.42, 0.58, heads.g)) * smoothstep(0.02, 0.3, growth) * (1.0 - rock) * (1.0 - smoothstep(0.1, 0.4, snow)));
+    }
+  }
 
   // Bare rock: beds of harder and softer stone in the cliffs, cracked and weathered.
   if (rock > 0.01 || m2.b > 0.01) {

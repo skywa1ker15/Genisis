@@ -8,7 +8,7 @@ import { CURRENT_ERA, runDaily as runAt, writeSite } from '../src/github.ts';
 import { HistoryStore, type HistoryIndex } from '../src/history.ts';
 
 /** These tests count ticks at the original pace, which keeps them short. */
-const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ pace: TICKS_PER_REAL_HOUR, ...o });
+const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ chance: false, pace: TICKS_PER_REAL_HOUR, ...o });
 
 const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 11, 1, 4, 17);
@@ -41,7 +41,7 @@ describe('daily history', () => {
       expect(d.species.every((s) => s.genes.length > 0 && (s.pop === 0 || (s.range ?? 0) > 0))).toBe(true);
     }
     // Population follows from births and deaths, day after day.
-    for (let k = 1; k < days.length; k++) expect(days[k].pop).toBe(days[k - 1].pop + days[k].births - days[k].deaths);
+    for (let k = 1; k < days.length; k++) expect(days[k].pop).toBe(days[k - 1].pop + days[k].births + (days[k].arrived ?? 0) - days[k].deaths);
     // The run's own statistics still count every birth and death of the run.
     const run = json(state, 'stats.json').at(-1).data.census;
     const runBirths = Object.values(run.births as Record<string, number>).reduce((a, n) => a + n, 0);

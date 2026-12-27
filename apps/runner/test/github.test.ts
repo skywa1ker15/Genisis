@@ -13,7 +13,7 @@ import { runOnce } from '../src/run.ts';
 import { encodePng } from '../src/render.ts';
 
 /** These tests count ticks at the original pace, which keeps them short. */
-const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ pace: TICKS_PER_REAL_HOUR, ...o });
+const runDaily = (o: Parameters<typeof runAt>[0]) => runAt({ chance: false, pace: TICKS_PER_REAL_HOUR, ...o });
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;

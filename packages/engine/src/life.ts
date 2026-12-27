@@ -18,8 +18,9 @@
 import { TICKS_PER_DAY, worldDate } from './core.ts';
 import { SEA_LEVEL, SHALLOW_DEPTH, Water } from './worldgen.ts';
 import { lakeBeds, seasonalOffset } from './environment.ts';
+import { climateOffset, spellTemp, thermalSpells } from './upheaval.ts';
 import { regionName } from './describe.ts';
-import { Act, BODY_PLANS, CAN_FLY, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
+import { Act, BODY_PLANS, CAN_FLY, COMPARED, NOVELTIES, NOVELTY_AT, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
 import { capacity, type World } from './world.ts';
 
 /** Energy from one unit of vegetation, before digestion efficiency. */
@@ -46,6 +47,8 @@ export interface Census {
   mutations: number;
   /** Young born to parents of two different kinds. */
   hybrids: number;
+  /** Castaways that came ashore from beyond the map. */
+  arrived?: number;
 }
 
 export interface LifeCache {
@@ -260,6 +263,11 @@ export function lavaKill(world: World, cx: number, cy: number, r: number): numbe
     }
   }
   return n;
+}
+
+/** Kill one animal by some upheaval, leaving its body where it fell. */
+export function strike(world: World, s: number, cause: Death): void {
+  kill(world, s, cause, cause !== Death.Fire);
 }
 
 function kill(world: World, s: number, cause: Death, leaveCarcass: boolean): void {
@@ -641,6 +649,7 @@ function giveBirth(world: World, m: number): void {
       G[so + g] = v < 0 ? 0 : v > 255 ? 255 : v;
       world.census.mutations++;
     }
+    if (rng.next() < FREAK_RATE) freak(world, s, species);
     L.derive(s);
     initOrganism(world, s, species, L.x[m] + rng.range(-0.6, 0.6), L.y[m] + rng.range(-0.6, 0.6), L.gen[m] + 1, m, L.id[m], L.sireId[m]);
     if (!canRest(world, s, L.x[s], L.y[s])) {
@@ -662,6 +671,60 @@ function giveBirth(world: World, m: number): void {
   }
   if (crossed) world.census.hybrids += born;
   world.census.births.set(species, (world.census.births.get(species) ?? 0) + born);
+}
+
+/** Share of births in which development goes somewhere new altogether. */
+const FREAK_RATE = 1 / 300;
+/** A freak birth: not a small slip but a leap. One to three features take on values its line has never tried. */
+function freak(world: World, s: number, species: number): void {
+  const { rng, life: L } = world;
+  const o = s * GENES;
+  const leaps = 1 + (rng.next() < 0.45 ? 1 : 0) + (rng.next() < 0.2 ? 1 : 0);
+  let news = '';
+  for (let k = 0; k < leaps; k++) {
+    const g = rng.next() < 0.55 ? Gene.Horn + rng.int(4) : LEAPS[rng.int(LEAPS.length)];
+    const was = L.genome[o + g];
+    L.genome[o + g] = g >= Gene.Swim ? 70 + rng.int(186) : rng.int(256);
+    const word = NOVELTIES.find((n) => n.gene === g)?.noun ?? ({ [Gene.Swim]: 'fins', [Gene.Wing]: 'wings', [Gene.Neck]: 'a long neck', [Gene.Armor]: 'armour plates' } as Record<number, string>)[g];
+    if (word && was < 60 && L.genome[o + g] >= 120) news = word;
+    world.census.mutations++;
+  }
+  L.genome[o + Gene.Hue] = rng.int(256); // and it looks the part
+  L.genome[o + Gene.Pattern] = rng.int(256);
+  const kind = news && world.species.find((sp) => sp.id === species);
+  if (kind) world.events.push({ tick: world.tick, type: 'freak', significance: 2, title: `A freak is born among the ${kind.name}: a young one with ${news}`, detail: { species, feature: news }, refKind: 'species', refId: species });
+}
+const LEAPS = [Gene.Size, Gene.Diet, Gene.Speed, Gene.Armor, Gene.Swim, Gene.Wing, Gene.Neck, Gene.Thermal, Gene.Fertility, Gene.Aggression, Gene.Tail, Gene.Crest, Gene.Build] as const;
+
+/** Put a party of castaways of an unknown kind ashore. */
+export function arrive(world: World, genome: number[], cx: number, cy: number, n: number): void {
+  const { life: L, rng } = world;
+  const info = newSpecies(world, inventName(() => rng.next()), genome, null);
+  info.origin = 'sea';
+  let put = 0;
+  for (let k = 0; k < n * 8 && put < n; k++) {
+    const x = cx + rng.range(-7, 7);
+    const y = cy + rng.range(-7, 7);
+    if (!walkable(world, x, y)) continue;
+    const s = L.alloc();
+    for (let g = 0; g < GENES; g++) {
+      const v = genome[g] === 0 ? 0 : genome[g] + Math.round(rng.range(-8, 8));
+      L.genome[s * GENES + g] = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+    L.derive(s);
+    initOrganism(world, s, info.id, x, y, 0, -1, 0, 0);
+    L.sex[s] = put & 1;
+    L.age[s] = Math.round(L.maturity[s] * (1 + rng.next()));
+    L.energy[s] = L.emax[s] * 0.85;
+    put++;
+  }
+  world.census.arrived = (world.census.arrived ?? 0) + put;
+  const plan = bodyPlan(genome);
+  if (plan !== 'walker') info.plan = plan;
+  info.marks = NOVELTIES.filter((m) => genome[m.gene] >= NOVELTY_AT).map((m) => m.gene);
+  info.peak = info.markPop = put;
+  const kind = describeGenome(genome);
+  world.events.push({ tick: world.tick, type: 'strangers', significance: 5, title: `Strangers wash ashore: ${put} ${info.name}, ${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind} never seen before`, detail: { species: info.id, kind, members: put, centre: regionName(world, cx, cy) }, refKind: 'species', refId: info.id, x: cx, y: cy });
 }
 
 /** Swim gene (0..1) from which a mother can bear her young at sea. */
@@ -686,7 +749,7 @@ function hybridSpecies(world: World, a: number, b: number, mother: number): numb
   world.events.push({
     tick: world.tick,
     type: 'hybrid',
-    significance: 4,
+    significance: 2,
     title: `A cross between the ${A.name} and the ${B.name} is born: the ${info.name}`,
     detail: { species: info.id, parents: [a, b], kind: describeGenome(genome) },
     refKind: 'species',
@@ -705,6 +768,8 @@ function newSpecies(world: World, name: string, founder: number[], parent: numbe
   const info: SpeciesInfo = { id, name, founder, originTick: world.tick, parent, extinctTick: null, peak: 0, markPop: 0, markTick: world.tick };
   const plan = world.species.find((sp) => sp.id === parent)?.plan;
   if (plan) info.plan = plan;
+  const marks = world.species.find((sp) => sp.id === parent)?.marks;
+  if (marks) info.marks = [...marks];
   world.species.push(info);
   return info;
 }
@@ -719,7 +784,7 @@ export const SPECIATION_TRAIT = 36;
  */
 const KIND_WEIGHT: Record<number, number> = {
   [Gene.Aggression]: 0.6, [Gene.Social]: 0.6, [Gene.Caution]: 0.6, [Gene.Mutability]: 0.5, [Gene.Learning]: 0.6, [Gene.Choosiness]: 0.5,
-  [Gene.Swim]: 0.6, [Gene.Wing]: 0.6, [Gene.Neck]: 0.6,
+  [Gene.Swim]: 0.6, [Gene.Wing]: 0.6, [Gene.Neck]: 0.6, [Gene.Horn]: 0.5, [Gene.Venom]: 0.5, [Gene.Glow]: 0.5, [Gene.Sail]: 0.5,
 };
 /** Two groups closer than this (geneticDistance between their averages) with the same body plan are one kind. */
 const SAME_KIND = 9;
@@ -743,7 +808,7 @@ function divergence(mean: ArrayLike<number>, mo: number, founder: number[]): { a
       gene = g;
     }
   }
-  return { avg: sum / FUNCTIONAL_GENES.length, max, gene };
+  return { avg: sum / COMPARED, max, gene };
 }
 const diverged = (d: { avg: number; max: number }) => d.avg >= SPECIATION_MEAN || d.max >= SPECIATION_TRAIT;
 
@@ -872,7 +937,10 @@ function speciate(world: World, pops: Map<number, number>): void {
       pops.set(info.id, pop);
       pops.set(sp.id, 0);
       announce(world, 'evolution', `The ${sp.name} have evolved into a new kind: the ${info.name}`, sp, info, whole, dWhole, pop, sp.founder);
-      continue; // the old kind is now gone; lifeDaily records its end
+      // The old name ends here, but not the line: that is no extinction.
+      sp.extinctTick = world.tick;
+      world.events.push({ tick: world.tick, type: 'extinction', significance: 1, title: `The ${sp.name} live on as the ${info.name}`, detail: { species: sp.id, into: info.id, peak: sp.peak }, refKind: 'species', refId: sp.id });
+      continue;
     }
     if (best < 0) continue;
     const local = meanOf(k * slots + best);
@@ -969,22 +1037,37 @@ const PLAN_NEWS: Record<Exclude<BodyPlan, 'walker'>, [string, string]> = {
   'long-necked': ['can now browse the treetops', 'the first long-necked animals of the island'],
 };
 
+/** Record the moment a kind as a whole has come to have horns, venom, light or a sail. */
+function noteNovelties(world: World, sp: SpeciesInfo, a: KindMean): void {
+  for (const { gene, noun } of NOVELTIES) {
+    if (a.genome[gene] < NOVELTY_AT || sp.marks?.includes(gene)) continue;
+    const first = !world.species.some((o) => o.marks?.includes(gene) && o.origin !== 'sea');
+    (sp.marks ??= []).push(gene);
+    const x = Math.min(world.size - 1, Math.round(a.x));
+    const y = Math.min(world.size - 1, Math.round(a.y));
+    world.events.push({ tick: world.tick, type: 'novelty', significance: first ? 5 : 4, title: `The ${sp.name} have evolved ${noun}${first ? ': the first on the island to do so' : ''}`, detail: { species: sp.id, feature: noun, first, kind: describeGenome(a.genome), members: a.n, centre: regionName(world, x, y) }, refKind: 'species', refId: sp.id, x, y });
+  }
+}
+
 /** Record the moment the typical member of a kind first has a new body plan. A kind that inherits one from its parent is not news. */
 function noteAdaptations(world: World): void {
   const means = kindMeans(world);
   for (const sp of world.species) {
     const a = means.get(sp.id);
     if (!a || a.n < 20) continue;
+    noteNovelties(world, sp, a);
     const plan = bodyPlan(a.genome);
     if (plan === 'walker' || plan === sp.plan) continue;
     const first = !world.species.some((o) => o.plan === plan);
+    // Old news while others already live that way; big news when the way of life had died out.
+    const back = !world.species.some((o) => o.plan === plan && o.extinctTick === null);
     sp.plan = plan;
     const x = Math.min(world.size - 1, Math.round(a.x));
     const y = Math.min(world.size - 1, Math.round(a.y));
     world.events.push({
       tick: world.tick,
       type: 'adaptation',
-      significance: first ? 5 : 4,
+      significance: first ? 5 : back ? 4 : 3,
       title: `The ${sp.name} ${PLAN_NEWS[plan][0]}${first ? `: ${PLAN_NEWS[plan][1]}` : ''}`,
       detail: { species: sp.id, plan, first, kind: describeGenome(a.genome), members: a.n, centre: regionName(world, x, y) },
       refKind: 'species',
@@ -1013,8 +1096,8 @@ function announce(world: World, type: string, title: string, parent: SpeciesInfo
   world.events.push({
     tick: world.tick,
     type,
-    significance: 4,
-    title,
+    significance: type === 'evolution' ? 4 : 3,
+    title: `${title}, ${/^[aeiou]/.test(describeGenome(genome)) ? 'an' : 'a'} ${describeGenome(genome)}`,
     detail: {
       species: info.id,
       parent: parent.id,
@@ -1051,9 +1134,16 @@ const GENE_LABELS: Record<number, string> = {
   [Gene.Swim]: 'fitness for water',
   [Gene.Wing]: 'wing',
   [Gene.Neck]: 'length of neck',
+  [Gene.Horn]: 'horn',
+  [Gene.Venom]: 'venom',
+  [Gene.Glow]: 'light of its own',
+  [Gene.Sail]: 'sail',
 };
 
 // ---------------------------------------------------------------- think ---
+
+/** Share of meat's worth a body must be able to use before it hunts. Below it an animal takes carrion when it finds some, but kills nothing. */
+const HUNTS = 0.42;
 
 function think(world: World, s: number): void {
   const L = world.life;
@@ -1084,7 +1174,7 @@ function think(world: World, s: number): void {
   const adult = L.age[s] >= L.maturity[s];
   const meat = L.meatEff[s];
   const plant = L.plantEff[s];
-  const wantPrey = meat > 0.3 && L.rest[s] === 0 && ef < (plant < 0.3 ? 0.7 : 0.5);
+  const wantPrey = meat > HUNTS && L.rest[s] === 0 && ef < (plant < 0.3 ? 0.7 : 0.5);
   const preyLimit = mass * (0.6 + 1.2 * aggr);
   const pref = L.prefer[s];
   const female = L.sex[s] === 0;
@@ -1132,7 +1222,7 @@ function think(world: World, s: number): void {
           ky += dy;
           if (fertile && L.sex[t] === 1 && d2 < mateD && suits(L, s, t) && canEnter(world, s, L.x[t], L.y[t]) && L.age[t] >= L.maturity[t] && L.cool[t] === 0 && L.energy[t] > L.emax[t] * 0.4) {
             mate = t;
-            mateD = d2;
+            mateD = d2 * (1 - 0.5 * (L.genome[t * GENES + Gene.Glow] / 255)); // a shining suitor seems nearer
           }
           // Parasites pass between close neighbours.
           if (d2 < 2.25 && L.parasites[t] > L.parasites[s] + 20 && rng.next() < 0.03) L.parasites[s] += 5;
@@ -1146,7 +1236,7 @@ function think(world: World, s: number): void {
             }
           }
           // A hunter on the chase is alarming from afar; one merely passing by only when close.
-          if (L.meatEff[t] > 0.3 && L.mass[t] * (0.6 + 1.2 * (L.genome[t * GENES + Gene.Aggression] / 255)) >= mass) {
+          if (L.meatEff[t] > HUNTS && L.mass[t] * (0.6 + 1.2 * (L.genome[t * GENES + Gene.Aggression] / 255)) >= mass) {
             const alarm = L.act[t] === Act.Hunt ? d2 : d2 * 4;
             // Hunters that cannot follow it into the water are no threat there.
             if (alarm < threatD && (!afloat || canEnter(world, t, x, y))) {
@@ -1154,7 +1244,7 @@ function think(world: World, s: number): void {
               threatD = alarm;
             }
           }
-          if (wantPrey && L.mass[t] <= preyLimit && canEnter(world, s, L.x[t], L.y[t])) {
+          if (wantPrey && L.mass[t] <= preyLimit && L.genome[t * GENES + Gene.Diet] < g[o + Gene.Diet] + 64 && canEnter(world, s, L.x[t], L.y[t])) {
             // A hunter singles out the young and the weak rather than simply the nearest.
             const easy = L.age[t] < L.maturity[t] || L.health[t] < 60 || L.energy[t] < L.emax[t] * 0.3;
             let cost = easy ? d2 * 0.35 : d2;
@@ -1481,7 +1571,8 @@ export function lifeStep(world: World): void {
   const { stat, size, cache, rng } = world;
   const tick = world.tick;
   const date = worldDate(tick);
-  const tSeason = seasonalOffset(date.yearPhase);
+  const tSeason = seasonalOffset(date.yearPhase) + climateOffset(world);
+  const spells = thermalSpells(world);
   const tOff = tSeason + 4 * Math.sin(TAU * (date.dayPhase - 0.25));
   cache.tOffset = tSeason;
 
@@ -1508,9 +1599,10 @@ export function lifeStep(world: World): void {
 
     // ---- Body ----
     L.age[s]++;
-    const temp = stat.baseTemp[i] + tOff;
+    const local = spells.length ? spellTemp(spells, L.x[s], L.y[s]) : 0;
+    const temp = stat.baseTemp[i] + tOff + local;
     // Comfort is judged on the day's average temperature; nights and noons are ridden out.
-    const off = Math.abs(stat.baseTemp[i] + tSeason - (-5 + 40 * (g[o + Gene.Thermal] / 255))) - 10 - 3 * L.genome[o + Gene.Wing] / 255; // …and feathers keep the warmth in
+    const off = Math.abs(stat.baseTemp[i] + tSeason + local - (-5 + 40 * (g[o + Gene.Thermal] / 255))) - 10 - 3 * L.genome[o + Gene.Wing] / 255 - (8 * L.genome[o + Gene.Sail]) / 255; // …and feathers keep the warmth in
     let burn = L.basal[s] * (young ? 0.6 : 1) * (1 + L.parasites[s] * 0.003) * (L.act[s] === Act.Rest ? 0.75 : 1);
     if (off > 0) burn += L.basal[s] * off * 0.1; // shivering or panting
     L.energy[s] -= burn;
@@ -1664,14 +1756,20 @@ export function lifeStep(world: World): void {
         }
         // Strike. Size, cover and the prey's condition decide it.
         const ti = (L.y[t] | 0) * size + (L.x[t] | 0);
-        let p = 0.25 + 0.35 * (L.mass[s] / L.mass[t] - 0.6);
+        const fang = g[o + Gene.Venom] / 255; // a venomous bite makes up for size
+        const horned = L.genome[t * GENES + Gene.Horn] / 255;
+        const toxic = L.genome[t * GENES + Gene.Venom] / 255;
+        let p = 0.25 + 0.35 * ((L.mass[s] * (1 + 0.6 * fang)) / L.mass[t] - 0.6);
         p = p < 0.08 ? 0.08 : p > 0.75 ? 0.75 : p;
         p *= 1 - 0.6 * (world.vegetation[ti] / 255);
         // Hunters mostly take the young, the old, the weak and the sick; a fit adult usually gets away.
         if (L.age[t] < L.maturity[t]) p *= 1.2;
         else if (L.health[t] < 60 || L.energy[t] < L.emax[t] * 0.3 || L.parasites[t] > 120) p *= 1.5;
         else if (L.age[t] > L.lifespan[t] * 0.8) p *= 1.3;
-        else p *= 0.3;
+        else p *= 0.36;
+        // Teeth and claws: a body built for meat kills far better than one that merely likes some.
+        p *= 0.5 + 0.8 * (g[o + Gene.Diet] / 255) + 0.25 * (g[o + Gene.Horn] / 255);
+        p *= (1 - 0.35 * horned) * (1 - 0.45 * toxic) * (1 - 0.6 * (L.genome[t * GENES + Gene.Diet] / 255) ** 2) * (1 + 0.25 * (L.genome[t * GENES + Gene.Glow] / 255));
         // Experience makes a better hunter; horns and plates make a harder kill.
         p *= (0.7 + 0.6 * (L.hunt[s] / 255)) * (1 - 0.55 * (L.genome[t * GENES + Gene.Armor] / 255));
         // Glides and take-offs foil a hunter without wings of its own; a tall neck is easily seen and seized.
@@ -1691,10 +1789,12 @@ export function lifeStep(world: World): void {
           const left = Math.round((carcass - eaten) / CARRION_ENERGY);
           if (left > 0) leaveCarrion(world, ti, left);
           world.census.kills++;
-          L.prefer[s] = L.species[t];
+          L.prefer[s] = toxic > 0.35 ? 0 : L.species[t];
+          L.health[s] -= 40 * toxic; // a meal it will regret
           kill(world, t, Death.Predation, false);
           L.rest[s] = 30;
         } else {
+          L.health[s] -= 22 * horned + 18 * (L.genome[t * GENES + Gene.Diet] / 255) ** 2; // gored, or bitten back
           L.health[t] -= 6 + rng.next() * 10;
           // The prey that got away remembers.
           const w = L.wary[t] + 40 + Math.round(90 * (L.genome[t * GENES + Gene.Learning] / 255));
@@ -1862,7 +1962,7 @@ export function lifeDaily(world: World): void {
       world.events.push({
         tick: world.tick,
         type: 'extinction',
-        significance: sp.peak >= 100 ? 5 : sp.peak >= 30 ? 3 : 1, // the loss of a short-lived cross is a footnote
+        significance: sp.peak >= 3000 ? 5 : sp.peak >= 600 ? 4 : sp.peak >= 60 ? 2 : 1, // the loss of a short-lived cross is a footnote
         title: `The ${sp.name} have gone extinct`,
         detail: { species: sp.id, kind: describeGenome(sp.founder), lastedYears: +years.toFixed(2), peak: sp.peak },
         refKind: 'species',
@@ -1887,7 +1987,7 @@ export function lifeDaily(world: World): void {
       world.events.push({
         tick: world.tick,
         type: ratio >= 2 ? 'population_boom' : 'population_decline',
-        significance: ratio >= 2 ? 2 : pop < 40 ? 4 : 3,
+        significance: ratio >= 2 ? (pop > 3000 ? 3 : 1) : sp.markPop > 1500 ? 3 : 1,
         title: ratio >= 2 ? `The ${sp.name} have doubled to ${pop.toLocaleString('en')}` : `The ${sp.name} have fallen to ${pop.toLocaleString('en')}`,
         detail: { species: sp.id, from: sp.markPop, to: pop, centre: regionName(world, Math.min(world.size - 1, x), Math.min(world.size - 1, y)) },
         refKind: 'species',

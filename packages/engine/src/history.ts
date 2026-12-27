@@ -64,6 +64,8 @@ export interface DayRecord {
   kills: number;
   mutations: number;
   hybrids: number;
+  /** Castaways that came ashore, on days when any did: population = yesterday's + births + arrived - deaths. */
+  arrived?: number;
   /** Kinds that arose or died out during the day (species ids). */
   arose: number[];
   lost: number[];
@@ -206,6 +208,7 @@ export function captureDay(world: World, census: Census, events: { type: string;
     kills: census.kills,
     mutations: census.mutations,
     hybrids: census.hybrids,
+    ...(census.arrived ? { arrived: census.arrived } : {}),
     arose,
     lost,
     species,

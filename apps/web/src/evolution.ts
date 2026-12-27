@@ -29,6 +29,8 @@ interface Kind {
   extinctTick: number | null;
   peak: number;
   founder: number[];
+  /** Castaways from beyond the map have no parent on the island. */
+  origin?: 'sea';
   genes: number[] | null;
   population: number;
   generation: number;
@@ -462,7 +464,7 @@ function treeSection(): HTMLElement {
   return el('section', 'ev-tree', el('h2', '', 'Tree of life'), note, bar, el('div', 'ev-split', el('div', 'ev-treecol', scroller, legend, table), detailBox));
 }
 
-const origin = (k: Kind) => (k.hybridOf ? `${list(k.hybridOf.map(nameOf))} (a cross)` : parentOf(k) ? parentOf(k)!.name : 'a founding kind');
+const origin = (k: Kind) => (k.hybridOf ? `${list(k.hybridOf.map(nameOf))} (a cross)` : parentOf(k) ? parentOf(k)!.name : k.origin === 'sea' ? 'castaways from across the sea' : 'a founding kind');
 
 // ---------------------------------------------------------------- detail ---
 const detailBox = el('aside', 'ev-detail');
@@ -600,7 +602,7 @@ function drawDetail(): void {
         fact('Most ever', int(k.peak), ''),
         fact('New kinds from it', String(kids.length + crosses.length), ''),
       ),
-      line.length > 1 ? el('h4', '', `Ancestry · ${plural(line.length - 1, 'step')} from the founders`) : el('p', 'note', 'One of the kinds this island was founded with.'),
+      line.length > 1 ? el('h4', '', `Ancestry · ${plural(line.length - 1, 'step')} from the founders`) : el('p', 'note', k.origin === 'sea' ? 'Castaways: its first members washed ashore from beyond the map.' : 'One of the kinds this island was founded with.'),
       line.length > 1 ? chainBox : null,
       kids.length + crosses.length ? el('h4', '', 'Kinds that arose from it') : null,
       kids.length + crosses.length ? el('div', 'chips wrap', ...[...kids, ...crosses].map((c) => kindButton(c))) : null,
@@ -623,10 +625,10 @@ function closeSheet(): void {
 // ------------------------------------------------------------ milestones ---
 function milestones(): HTMLElement {
   const cards = el('div', 'ev-miles');
-  const titles: Record<string, [string, string]> = { swimmer: ['First swimmers', 'swim'], flyer: ['First flyers', 'fly'], 'long-necked': ['First long necks', 'have long necks'] };
+  const titles: Record<string, [string, string]> = { swimmer: ['First swimmers', 'swim'], flyer: ['First flyers', 'fly'], 'long-necked': ['First long necks', 'have long necks'], horned: ['First horns', 'have horns'], venomous: ['First venom', 'are venomous'], glowing: ['First living light', 'glow'], 'sail-backed': ['First sails', 'have sails'] };
   for (const { gene, plan, noun, at, also } of PLAN_GENES) {
     const [title, verb] = titles[plan];
-    const hits = events.filter((e) => e.type === 'adaptation' && e.detail?.plan === plan).sort((a, b) => a.simTick - b.simTick);
+    const hits = events.filter((e) => (e.type === 'adaptation' && e.detail?.plan === plan) || (e.type === 'novelty' && e.detail?.feature === noun)).sort((a, b) => a.simTick - b.simTick);
     const first = hits.find((e) => e.detail?.first === true) ?? hits[0];
     const card = el('div', `card ev-mile${first ? ' done' : ''}`);
     if (first) {
@@ -636,7 +638,7 @@ function milestones(): HTMLElement {
       if (k) more.addEventListener('click', () => goTo(k.id));
       card.append(
         k ? el('div', 'ev-portrait', portraitSvg(looks(k))) : '',
-        el('div', '', el('div', 'eyebrow', title), el('b', '', first.title), el('p', 'note', `${day(first.simTick)}. ${now ? `${plural(now, 'living kind')} ${now === 1 && verb !== 'have long necks' ? `${verb}s` : now === 1 ? 'has a long neck' : verb} today.` : 'No living kind does so today.'}`), k ? more : null),
+        el('div', '', el('div', 'eyebrow', title), el('b', '', first.title), el('p', 'note', `${day(first.simTick)}. ${now ? `${plural(now, 'living kind')} ${now === 1 ? verb.replace(/^have/, 'has').replace(/^are/, 'is').replace(/^(swim|fly|glow)$/, (v) => (v === 'fly' ? 'flies' : `${v}s`)) : verb} today.` : 'No living kind does so today.'}`), k ? more : null),
       );
     } else {
       const best = kinds.filter(alive).map((k) => ({ k, v: k.genes?.[gene] ?? 0 })).sort((a, b) => b.v - a.v)[0];
@@ -662,6 +664,10 @@ function milestones(): HTMLElement {
     ['The island began to grow', (e) => e.type === 'new_era' && e.detail?.continues === true],
     ['The first new islet', (e) => e.type === 'islet'],
     ['The first land bridge', (e) => e.type === 'land_bridge'],
+    ['The first castaways', (e) => e.type === 'strangers'],
+    ['The first meteorite', (e) => e.type === 'meteor'],
+    ['The first tsunami', (e) => e.type === 'tsunami'],
+    ['The first plague', (e) => e.type === 'plague'],
   ];
   const turns = el('ol', 'turns');
   for (const [title, test] of firsts) {
@@ -673,7 +679,7 @@ function milestones(): HTMLElement {
     if (k) b.addEventListener('click', () => goTo(k.id));
     turns.append(el('li', '', b));
   }
-  return section('Milestones', 'Body plans this island did not start with. Each is marked only when the simulation itself records a kind reaching it.', cards, turns.children.length ? turns : null);
+  return section('Milestones', 'Bodies this island did not start with. Each is marked only when the simulation itself records a kind reaching it.', cards, turns.children.length ? turns : null);
 }
 
 function goTo(id: number): void {
@@ -685,6 +691,7 @@ function goTo(id: number): void {
 const GROUPS: { name: string; genes: number[] }[] = [
   { name: 'Body', genes: [Gene.Size, Gene.Speed, Gene.Sense, Gene.Armor, Gene.Lifespan] },
   { name: 'Body plan', genes: [Gene.Swim, Gene.Wing, Gene.Neck, Gene.Tail, Gene.Crest] },
+  { name: 'Novelties', genes: [Gene.Horn, Gene.Venom, Gene.Glow, Gene.Sail] },
   { name: 'Food and temper', genes: [Gene.Diet, Gene.Aggression, Gene.Caution, Gene.Social] },
   { name: 'Family', genes: [Gene.Fertility, Gene.Care, Gene.Choosiness] },
   { name: 'Coping', genes: [Gene.Thermal, Gene.Thrift, Gene.Learning, Gene.Mutability] },
@@ -927,8 +934,9 @@ function tile(label: string, value: string, sub = ''): HTMLElement {
 
 function hero(): HTMLElement {
   const living = kinds.filter(alive);
-  const founders = kinds.filter((k) => !parentOf(k));
-  const arose = kinds.length - founders.length;
+  const castaways = kinds.filter((k) => k.origin === 'sea');
+  const founders = kinds.filter((k) => !parentOf(k) && k.origin !== 'sea');
+  const arose = kinds.length - founders.length - castaways.length;
   const deepest = Math.max(0, ...living.map((k) => ancestry(k).length - 1));
   const crosses = kinds.filter((k) => k.hybridOf).length;
   const newest = kinds[kinds.length - 1];
@@ -947,7 +955,7 @@ function hero(): HTMLElement {
     el(
       'div',
       'tiles',
-      tile('Kinds so far', int(kinds.length), `${plural(founders.length, 'founder')}, ${int(arose)} arose since`),
+      tile('Kinds so far', int(kinds.length), `${plural(founders.length, 'founder')}, ${int(arose)} arose since${castaways.length ? `, ${int(castaways.length)} washed ashore` : ''}`),
       tile('Alive today', int(living.length), `${int(living.reduce((a, k) => a + k.population, 0))} creatures`),
       tile('Longest line', plural(deepest, 'split'), 'between a founder and a living kind'),
       tile('Crosses', int(crosses), crosses ? 'kinds with two parent kinds' : 'no two kinds have founded a third'),

@@ -672,6 +672,10 @@ function relocate(world: World, size: number, ox: number): Uint8Array {
     s.x += ox;
     s.y += oy;
   }
+  for (const s of [...world.spells, ...world.scars]) {
+    s.x += ox;
+    s.y += oy;
+  }
   world.heightDelta = new Map([...world.heightDelta].map(([i, d]) => [cell(i), d]));
   for (const e of world.events) {
     if (e.x !== undefined) e.x += ox;

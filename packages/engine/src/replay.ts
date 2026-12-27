@@ -29,8 +29,10 @@ interface Frame {
   looks: number[];
 }
 
-/** Bytes per appearance record: slot (u32), species (u32), then size, hue, pattern, build, diet genes, growth, armour, tail, crest, swim, wing and neck. */
-const LOOK_BYTES = 20;
+/** Bytes per appearance record: slot (u32), species (u32), then size, hue, pattern, build, diet genes, growth, armour, tail, crest, swim, wing, neck, horn, venom, glow and sail. */
+const LOOK_BYTES = 24;
+/** Version 5 recordings had no horn, venom, glow or sail. */
+const LOOK_BYTES_V5 = 20;
 /** Version 4 recordings had two-byte species. */
 const LOOK_BYTES_V4 = 18;
 /** Version 3 recordings had no swim, wing or neck. */
@@ -38,7 +40,7 @@ const LOOK_BYTES_V3 = 15;
 /** Version 2 recordings had no armour, tail or crest. */
 const LOOK_BYTES_V2 = 12;
 /** Numbers per appearance in a frame's `looks` list. */
-const LOOK_FIELDS = 14;
+const LOOK_FIELDS = 18;
 
 /** What a creature looked like when it entered the recording. */
 export interface ReplayLook {
@@ -58,6 +60,10 @@ export interface ReplayLook {
   swim: number;
   wing: number;
   neck: number;
+  horn: number;
+  venom: number;
+  glow: number;
+  sail: number;
 }
 
 export interface Replay {
@@ -103,7 +109,7 @@ export class ReplayRecorder {
       if (!same) {
         const o = s * GENES;
         const grown = Math.min(255, Math.round((L.age[s] / Math.max(1, L.maturity[s])) * 255));
-        looks.push(s, L.species[s], L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], L.genome[o + Gene.Diet], grown, L.genome[o + Gene.Armor], L.genome[o + Gene.Tail], L.genome[o + Gene.Crest], L.genome[o + Gene.Swim], L.genome[o + Gene.Wing], L.genome[o + Gene.Neck]);
+        looks.push(s, L.species[s], L.genome[o + Gene.Size], L.genome[o + Gene.Hue], L.genome[o + Gene.Pattern], L.genome[o + Gene.Build], L.genome[o + Gene.Diet], grown, L.genome[o + Gene.Armor], L.genome[o + Gene.Tail], L.genome[o + Gene.Crest], L.genome[o + Gene.Swim], L.genome[o + Gene.Wing], L.genome[o + Gene.Neck], L.genome[o + Gene.Horn], L.genome[o + Gene.Venom], L.genome[o + Gene.Glow], L.genome[o + Gene.Sail]);
       }
     }
     this.lastIds = ids;
@@ -130,7 +136,7 @@ export class ReplayRecorder {
     const frames = this.frames;
     const slots = frames.reduce((m, f) => Math.max(m, f.n), 0);
     const lookCount = frames.reduce((a, f) => a + f.looks.length / LOOK_FIELDS, 0);
-    const header = new TextEncoder().encode(JSON.stringify({ v: 5, interval: this.interval, scale: frames[0]?.scale ?? 64, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
+    const header = new TextEncoder().encode(JSON.stringify({ v: 6, interval: this.interval, scale: frames[0]?.scale ?? 64, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
     const plane = frames.length * slots;
     const out = new Uint8Array(8 + header.length + plane * 5 + lookCount * (LOOK_BYTES + 1));
     out.set([0x47, 0x4e, 0x52, 0x31], 0); // "GNR1"
@@ -167,7 +173,7 @@ export function decodeReplay(bytes: Uint8Array): Replay {
   if (bytes[0] !== 0x47 || bytes[1] !== 0x4e || bytes[2] !== 0x52 || bytes[3] !== 0x31) throw new Error('Not a GENESIS replay');
   const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
   const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { v?: number; interval: number; scale?: number; ticks: number[]; slots: number; looks?: number };
-  const lookBytes = (h.v ?? 2) >= 5 ? LOOK_BYTES : h.v === 4 ? LOOK_BYTES_V4 : h.v === 3 ? LOOK_BYTES_V3 : LOOK_BYTES_V2;
+  const lookBytes = (h.v ?? 2) >= 6 ? LOOK_BYTES : h.v === 5 ? LOOK_BYTES_V5 : h.v === 4 ? LOOK_BYTES_V4 : h.v === 3 ? LOOK_BYTES_V3 : LOOK_BYTES_V2;
   const base = 8 + len;
   const frames = h.ticks.length;
   const plane = frames * h.slots;
@@ -178,7 +184,8 @@ export function decodeReplay(bytes: Uint8Array): Replay {
   for (let i = 0, p = base + plane * 5; i < lookCount; i++, p += lookBytes + 1) {
     const old = lookBytes === LOOK_BYTES_V2;
     const limbs = lookBytes >= LOOK_BYTES_V4;
-    const wide = lookBytes === LOOK_BYTES;
+    const wide = lookBytes >= LOOK_BYTES_V5;
+    const novel = lookBytes === LOOK_BYTES;
     // Where the traits begin.
     const q = p + (wide ? 9 : 7);
     out.looks.push({
@@ -198,6 +205,10 @@ export function decodeReplay(bytes: Uint8Array): Replay {
       swim: limbs ? bytes[q + 9] : 0,
       wing: limbs ? bytes[q + 10] : 0,
       neck: limbs ? bytes[q + 11] : 0,
+      horn: novel ? bytes[q + 12] : 0,
+      venom: novel ? bytes[q + 13] : 0,
+      glow: novel ? bytes[q + 14] : 0,
+      sail: novel ? bytes[q + 15] : 0,
     });
   }
   for (let k = 0; k < frames; k++) {

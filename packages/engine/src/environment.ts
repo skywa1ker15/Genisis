@@ -9,6 +9,7 @@
 import { DAYS_PER_YEAR, TICKS_PER_DAY, worldDate } from './core.ts';
 import { SHALLOW_DEPTH, Water, type StaticWorld } from './worldgen.ts';
 import { capacity, tempSuit, type World } from './world.ts';
+import { climateOffset, spellTemp, thermalSpells } from './upheaval.ts';
 import { regionName } from './describe.ts';
 
 const TAU = Math.PI * 2;
@@ -16,7 +17,7 @@ const TAU = Math.PI * 2;
 /** Air temperature (°C) of a cell at a given tick. */
 export function temperatureAt(world: World, i: number, tick = world.tick): number {
   const d = worldDate(tick);
-  return world.stat.baseTemp[i] + seasonalOffset(d.yearPhase) + 4 * Math.sin(TAU * (d.dayPhase - 0.25));
+  return world.stat.baseTemp[i] + climateOffset(world) + spellTemp(thermalSpells(world), i % world.size, Math.floor(i / world.size)) + seasonalOffset(d.yearPhase) + 4 * Math.sin(TAU * (d.dayPhase - 0.25));
 }
 
 export function seasonalOffset(yearPhase: number): number {
@@ -28,7 +29,7 @@ export function envStep(world: World): void {
   const { stat, moisture, rng } = world;
   const { baseTemp, rainBase, waterProx, land } = stat;
   const date = worldDate(world.tick);
-  const tOffset = seasonalOffset(date.yearPhase) + 4 * Math.sin(TAU * (date.dayPhase - 0.25));
+  const tOffset = climateOffset(world) + seasonalOffset(date.yearPhase) + 4 * Math.sin(TAU * (date.dayPhase - 0.25));
   const wetSeason = 1 + 0.4 * Math.sin(TAU * date.yearPhase);
   const rainMul = 1.6 * wetSeason * (world.drought.active ? 0.4 : 1);
 
@@ -246,7 +247,7 @@ export function dailyStep(world: World): void {
   const { stat, vegetation, moisture, soil, rng, size } = world;
   const { land, baseTemp, slope, water } = stat;
   const date = worldDate(world.tick);
-  const tOffset = seasonalOffset(date.yearPhase);
+  const tOffset = seasonalOffset(date.yearPhase) + climateOffset(world);
 
   for (let k = 0; k < land.length; k++) {
     const i = land[k];

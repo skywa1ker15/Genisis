@@ -10,7 +10,7 @@
  * mesh per kind. The shader does the hand-over itself, dissolving one level into the next.
  */
 import * as THREE from 'three';
-import { SEA_LEVEL, Water, biomeAt, hash2, seasonalOffset, valueNoise, worldDate, type World } from '@genesis/engine';
+import { SEA_LEVEL, Water, biomeAt, climateOffset, hash2, spellTemp, thermalSpells, seasonalOffset, valueNoise, worldDate, type World } from '@genesis/engine';
 import { FarShape, Kind, farShapes, model, plantSheet, tuftShapes } from './flora-models.ts';
 
 export type FloraQuality = 'low' | 'medium' | 'high';
@@ -295,6 +295,7 @@ export class FloraLayer {
   private block = 3;
   private unit = 1;
   private seasonT = 0;
+  private spells: ReturnType<typeof thermalSpells> = [];
   private autumn = 0;
   private spring = 0;
   private winter = 0;
@@ -488,7 +489,8 @@ if (vFade.x < 1.0 || vFade.y > 0.0) {
   }
 
   private snowAt(i: number): number {
-    const now = this.world!.stat.baseTemp[i] + this.seasonT;
+    const { size, stat } = this.world!;
+    const now = stat.baseTemp[i] + this.seasonT + (this.spells.length ? spellTemp(this.spells, i % size, Math.floor(i / size)) : 0);
     return now < 0.5 ? Math.min(1, (0.5 - now) / 5) : 0;
   }
 
@@ -944,7 +946,8 @@ if (vFade.x < 1.0 || vFade.y > 0.0) {
     const d = worldDate(world.tick);
     const ph = d.yearPhase;
     const ease = (a: number, b: number) => THREE.MathUtils.smoothstep(ph, a, b);
-    this.seasonT = seasonalOffset(ph);
+    this.seasonT = seasonalOffset(ph) + climateOffset(world);
+    this.spells = thermalSpells(world);
     this.autumn = ease(0.48, 0.58) * (1 - ease(0.78, 0.9));
     this.winter = Math.max(ease(0.66, 0.84), 1 - ease(0.02, 0.1));
     this.spring = ease(0.0, 0.06) * (1 - ease(0.2, 0.3));

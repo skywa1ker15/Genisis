@@ -16,7 +16,7 @@
  */
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomInt } from 'node:crypto';
+import { createHash, getRandomValues, randomInt } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   DEATH_NAMES,
@@ -33,6 +33,7 @@ import {
   encodeSnapshot,
   expandWorld,
   seaDue,
+  stir,
   widenMap,
   formatWorldDate,
   step,
@@ -333,6 +334,8 @@ export interface DailyOptions {
   maxTicks?: number;
   /** Ticks per real hour (default: `PACE`). */
   pace?: number;
+  /** False keeps the world's future fixed by its seed, for tests. Normally every run stirs in fresh random numbers. */
+  chance?: boolean;
   /** Stop simulating after this much wall time and save what was done. */
   wallBudgetMs?: number;
   trigger?: string;
@@ -492,6 +495,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
       writeAtomic(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
       log(`The sea around the island widened: the map is now ${world.size} cells across (it was ${from}).`);
     }
+    if (opts.chance !== false) stir(world, getRandomValues(new Uint32Array(8)));
     const t0 = performance.now();
     while (ticks < due) {
       // Stop exactly at each day's end so the day can be recorded as it closes.

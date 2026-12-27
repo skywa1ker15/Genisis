@@ -1,14 +1,42 @@
 /**
- * Weather and smoke: fair-weather cloud, the storms, fires and volcano the world really has, and
- * the shadows they throw. Every cloud and smoke puff is one lit billboard in a single draw call.
+ * Weather and smoke: fair-weather cloud, the storms, hurricanes, blizzards, floods, fires and
+ * volcano the world really has, and the shadows they throw. Every cloud and smoke puff is one lit
+ * billboard in a single draw call. (What lies on the ground under a spell is drawn in vfx.ts.)
  */
 import * as THREE from 'three';
-import { hash2, seasonalOffset, worldDate, type Storm, type World } from '@genesis/engine';
+import { climateOffset, hash2, seasonalOffset, worldDate, type Spell, type World } from '@genesis/engine';
 import { AIR_GLSL, tierDefine, type Air, type Tier } from './scenery.ts';
 import { billowTexture, type SurfaceTextures } from './textures.ts';
 
-const PUFF_CAP: Record<Tier, number> = { low: 240, medium: 620, high: 1050 };
+const PUFF_CAP: Record<Tier, number> = { low: 300, medium: 820, high: 1400 };
 const SHADOW_N = 128;
+/** Storms and spells that rain, snow or strike at once; must match the arrays in the shaders. */
+const WET = 6;
+/** A hurricane's outer bands of cloud reach past the winds that do the harm. */
+const HURRICANE = 1.3;
+
+/** Anything that carries cloud: an everyday storm, or one of the great spells. */
+interface Tempest {
+  id: number;
+  kind: 'storm' | 'hurricane' | 'deluge' | 'thunder' | 'blizzard';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  power: number;
+  startTick: number;
+  spell?: Spell;
+}
+
+const ease = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v * v * (3 - 2 * v));
+/** Where a spell stood at `tick` (scene units), and how strongly it showed: 0 before it began, 1 at full force. */
+export function spellPlace(s: Spell, tick: number, now: number, size: number): { x: number; z: number; k: number } {
+  const back = Math.min(0, tick - now) / 6;
+  const edge = Math.max(18, (s.endTick - s.startTick) * 0.08);
+  const k = ease(Math.min((tick - s.startTick) / edge, 0.35 + (0.65 * (s.endTick - tick)) / edge)) * (0.6 + 0.4 * s.power);
+  return { x: s.x + s.vx * back - size / 2, z: s.y + s.vy * back - size / 2, k };
+}
 
 /** x y z radius | shade opacity spin sheet | fire-glow, height above its cloud's base, squash, near-fade */
 const STRIDE = 12;
@@ -34,7 +62,7 @@ export class Weather {
   private used = 0;
   private clouds: Cloud[] = [];
   private rest = new Float32Array(0);
-  private storms: { storm: Storm; first: number; count: number; bolts: number; next: number; cold: boolean }[] = [];
+  private storms: { storm: Tempest; first: number; count: number; bolts: number; next: number; cold: boolean }[] = [];
   private columns: { x: number; y: number; z: number; size: number; height: number; dark: number; glow: number; first: number; count: number; rate: number; alpha: number }[] = [];
   private readonly shadow = new Uint8Array(SHADOW_N * SHADOW_N);
   private readonly shadowTex: THREE.DataTexture;
@@ -44,8 +72,12 @@ export class Weather {
   private altitude = 1;
   private stormBase = 1;
   private rain?: { lines: THREE.LineSegments; flakes?: THREE.Points; shafts: THREE.Mesh; uniforms: { uStorm: { value: THREE.Vector4[] } } };
-  private bolt?: THREE.Mesh;
-  private boltLeft = 0;
+  /** The hurricane's cloud top seen from afar: arms winding into the eye. */
+  private spirals: { mesh: THREE.Mesh; spell: Spell; turn: { value: number }; k: { value: number } }[] = [];
+  private bolts: { mesh: THREE.Mesh; left: number }[] = [];
+  private boltAt = 0;
+  private flashLeft = 0;
+  private flashWait = 0;
   private clock = 0;
   /** Set for visitors who prefer less motion: no lightning flashes. */
   private readonly calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -89,11 +121,22 @@ export class Weather {
     // Dry spells have emptier skies.
     const n = Math.round(cloudCount * (world.drought.active ? 0.35 : 1));
     const perCloud = this.tier === 'low' ? 6 : this.tier === 'medium' ? 13 : 20;
-    const storms = world.storms.slice(0, 4);
+    const tempests: Tempest[] = [];
+    for (const sp of world.spells) {
+      const kind = sp.kind;
+      if (kind === 'hurricane' || kind === 'deluge' || kind === 'thunder' || kind === 'blizzard') tempests.push({ id: sp.id, kind, x: sp.x, y: sp.y, vx: sp.vx, vy: sp.vy, r: sp.r, power: sp.power, startTick: sp.startTick, spell: sp });
+    }
+    for (const st of world.storms.slice(0, 4)) tempests.push({ id: st.id, kind: 'storm', x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, power: st.power, startTick: st.startTick });
+    const storms = tempests.slice(0, WET);
+    // Under an impact winter every cloud is dirty with ash.
+    const ash = world.spells.reduce((k, sp) => (sp.kind === 'winter' ? Math.max(k, spellPlace(sp, world.tick, world.tick, world.size).k) : k), 0);
     const perStorm = this.tier === 'low' ? 26 : this.tier === 'medium' ? 62 : 110;
-    for (const st of storms) this.addStorm(world, st, perStorm);
+    for (const st of storms) {
+      if (st.kind === 'hurricane') this.addHurricane(st, this.tier === 'low' ? 80 : this.tier === 'medium' ? 200 : 340);
+      else this.addStorm(world, st, perStorm);
+    }
     for (const c of columns) this.addColumn(c);
-    for (let k = 0; k < n && this.used + perCloud <= this.cap; k++) this.addCloud(seed, k, perCloud);
+    for (let k = 0; k < n && this.used + perCloud <= this.cap; k++) this.addCloud(seed, k, perCloud, 1 - 0.6 * ash);
     this.rest = this.data.slice(0, this.used * STRIDE);
     this.order.length = this.used;
     for (let i = 0; i < this.used; i++) this.order[i] = i;
@@ -108,7 +151,7 @@ export class Weather {
     this.data.set(v, i * STRIDE);
   }
 
-  private addCloud(seed: number, k: number, puffs: number): void {
+  private addCloud(seed: number, k: number, puffs: number, shade: number): void {
     const h = (j: number) => hash2(seed ^ 0xc10d, k, j);
     const first = this.used;
     const w = this.size * (0.030 + 0.034 * h(3));
@@ -120,7 +163,7 @@ export class Weather {
       // Heaped in the middle, thin at the edges, flat underneath.
       const heap = (1 - d) * (0.6 + 0.6 * h(12 + p * 5));
       const r = w * (0.42 + 0.42 * heap + 0.14 * h(13 + p * 5));
-      this.put(this.used++, [Math.cos(a) * d * w * 1.75, alt + heap * w * 0.62, Math.sin(a) * d * w * 0.95, r, 1, 0.78 - 0.3 * d, h(14 + p * 5) * 6.28, p % 4, 0, 0.25 + heap * 0.75, 0.72, 1]);
+      this.put(this.used++, [Math.cos(a) * d * w * 1.75, alt + heap * w * 0.62, Math.sin(a) * d * w * 0.95, r, shade, 0.78 - 0.3 * d, h(14 + p * 5) * 6.28, p % 4, 0, 0.25 + heap * 0.75, 0.72, 1]);
     }
     // Most keep to the open sea north and south, so the island stays in view.
     let z = h(2) - 0.5;
@@ -128,35 +171,143 @@ export class Weather {
     this.clouds.push({ x: (h(1) - 0.5) * this.span, z: z * this.span, speed: this.size * (0.0035 + 0.003 * h(5)), first, count: puffs });
   }
 
-  private addStorm(world: World, st: Storm, puffs: number): void {
+  private addStorm(world: World, st: Tempest, puffs: number): void {
     const h = (j: number) => hash2(st.id ^ 0x570, j, 3);
     const first = this.used;
     const base = this.stormBase;
-    const tall = st.r * (0.55 + 0.75 * st.power);
+    // Wide ones spread; they do not grow taller in proportion.
+    const v = Math.min(st.r, this.size * 0.075);
+    const snow = st.kind === 'blizzard';
+    const tall = v * (0.55 + 0.75 * st.power) * (snow ? 0.3 : st.kind === 'deluge' ? 0.6 : 1);
+    const shade = st.kind === 'deluge' ? 0.62 : st.kind === 'thunder' ? 0.7 : 1;
+    const shelf = snow ? 0.8 : st.kind === 'deluge' ? 0.62 : 0.42;
+    // A blizzard's cloud is thin and pale enough to see the whiteout below it.
+    const thin = snow ? 0.3 : 1;
+    // …and a wide shelf lies flat, so the rain under it shows.
+    const flat = 0.62 * Math.min(1, 0.35 + (0.65 * v) / st.r);
     for (let p = 0; p < puffs && this.used < this.cap; p++) {
       const a = h(p * 6) * Math.PI * 2;
       const u = h(p * 6 + 1);
       const layer = p / puffs;
-      if (layer < 0.42) {
+      if (layer < shelf) {
         // A broad dark shelf…
         const d = Math.sqrt(u);
-        this.put(this.used++, [Math.cos(a) * d * st.r * 0.98, base + st.r * (0.05 + 0.10 * h(p * 6 + 2)), Math.sin(a) * d * st.r * 0.98, st.r * (0.30 + 0.12 * h(p * 6 + 3)), 0.34 + 0.12 * h(p * 6 + 4), 0.88, a * 3, p % 4, 0, 0.05 + 0.2 * h(p * 6 + 2), 0.62, 1]);
+        this.put(this.used++, [Math.cos(a) * d * st.r * 0.98, base + v * (0.05 + 0.10 * h(p * 6 + 2)), Math.sin(a) * d * st.r * 0.98, st.r * (0.30 + 0.12 * h(p * 6 + 3)) * (snow ? 0.55 : 1), snow ? 0.8 + 0.15 * h(p * 6 + 4) : (0.34 + 0.12 * h(p * 6 + 4)) * shade, 0.88 * thin, a * 3, p % 4, 0, snow ? 0.6 : 0.05 + 0.2 * h(p * 6 + 2), flat, 1]);
       } else if (layer < 0.86) {
         // …towers boiling up out of it, narrowing…
         const up = h(p * 6 + 2);
         const d = Math.sqrt(u) * (0.72 - 0.42 * up);
-        this.put(this.used++, [Math.cos(a) * d * st.r, base + st.r * 0.12 + up * tall, Math.sin(a) * d * st.r, st.r * (0.30 - 0.09 * up + 0.08 * h(p * 6 + 3)), 0.62 + 0.38 * up, 0.92, a * 3, p % 4, 0, 0.2 + 0.8 * up, 0.92, 1]);
+        this.put(this.used++, [Math.cos(a) * d * st.r, base + v * 0.12 + up * tall, Math.sin(a) * d * st.r, v * (0.30 - 0.09 * up + 0.08 * h(p * 6 + 3)) * (st.r > v ? 1.25 : 1), (0.62 + 0.38 * up) * (0.5 + 0.5 * shade), 0.92 * thin, a * 3, p % 4, 0, 0.2 + 0.8 * up, 0.92, 1]);
       } else {
         // …and an anvil spreading where it can rise no further, combed downwind.
         const d = Math.sqrt(u) * 0.85;
-        this.put(this.used++, [Math.cos(a) * d * st.r + st.r * 0.28, base + st.r * 0.16 + tall * (1.0 + 0.06 * h(p * 6 + 2)), Math.sin(a) * d * st.r * 0.8, st.r * 0.34, 0.98, 0.62, a, p % 4, 0, 1, 0.34, 1]);
+        this.put(this.used++, [Math.cos(a) * d * st.r + v * 0.28, base + v * 0.16 + tall * (1.0 + 0.06 * h(p * 6 + 2)), Math.sin(a) * d * st.r * 0.8, st.r * 0.34, 0.98 * (0.4 + 0.6 * shade), 0.62 * thin, a, p % 4, 0, 1, 0.34, 1]);
       }
     }
     const { size, stat } = world;
     const cx = Math.min(size - 1, Math.max(0, Math.round(st.x)));
     const cy = Math.min(size - 1, Math.max(0, Math.round(st.y)));
-    const cold = stat.baseTemp[cy * size + cx] + seasonalOffset(worldDate(world.tick).yearPhase) < 0;
+    const cold = stat.baseTemp[cy * size + cx] + seasonalOffset(worldDate(world.tick).yearPhase) + climateOffset(world) < 0 || snow;
     this.storms.push({ storm: st, first, count: this.used - first, bolts: 0, next: 2 + 4 * h(999), cold });
+  }
+
+  /** Cloud wound into the eye: a high wall around it and arms trailing outward, all of it turning. */
+  private addHurricane(st: Tempest, puffs: number): void {
+    const h = (j: number) => hash2(st.id ^ 0x4a11, j, 3);
+    const first = this.used;
+    const base = this.stormBase;
+    const wide = st.r * HURRICANE;
+    const tall = Math.min(st.r * 0.3, this.size * 0.06);
+    for (let p = 0; p < puffs && this.used < this.cap; p++) {
+      const j = h(p * 6);
+      const q = h(p * 6 + 1);
+      const wall = p < puffs * 0.3;
+      if (wall) {
+        const a = (p / (puffs * 0.3)) * Math.PI * 2 * 5;
+        const up = h(p * 6 + 2);
+        const d = 0.155 + 0.05 * j + 0.05 * up;
+        this.put(this.used++, [Math.cos(a) * d * wide, base + tall * (0.1 + 0.95 * up), Math.sin(a) * d * wide, wide * (0.043 + 0.02 * q), 0.42 + 0.55 * up, 0.9, a * 3, p % 4, 0, 0.15 + 0.85 * up, 0.9, 0.6]);
+      } else {
+        const t = (p - puffs * 0.3) / (puffs * 0.7);
+        const d = 0.2 + 0.76 * t;
+        const a = (p % 4) * (Math.PI / 2) + 1.75 * Math.log(d / 0.2) + (j - 0.5) * 0.62 * (1 - 0.4 * t);
+        this.put(this.used++, [Math.cos(a) * d * wide, base + tall * (0.12 + 0.75 * (1 - t) ** 2 * q), Math.sin(a) * d * wide, wide * (0.085 - 0.02 * t + 0.03 * q), 0.55 + 0.42 * q * q, 0.85 - 0.35 * t, a * 3, p % 4, 0, 0.3 + 0.6 * q, 0.55, 0.6]);
+      }
+    }
+    this.storms.push({ storm: st, first, count: this.used - first, bolts: 0, next: 1 + 3 * h(999), cold: false });
+    this.addSpiral(st, tall);
+  }
+
+  private addSpiral(st: Tempest, tall: number): void {
+    const turn = { value: 0 };
+    const k = { value: 0 };
+    const g = new THREE.CircleGeometry(1, 72).rotateX(-Math.PI / 2);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { ...this.air, tNoise: { value: this.tex.noise }, uTurn: turn, uK: k },
+      defines: { TIER: tierDefine(this.tier) },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: /* glsl */ `
+varying vec2 vP;
+varying vec3 vWorld;
+void main() {
+  vP = position.xz;
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vWorld = w.xyz;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`,
+      fragmentShader: /* glsl */ `
+uniform sampler2D tNoise;
+uniform float uTurn;
+uniform float uK;
+varying vec2 vP;
+varying vec3 vWorld;
+${AIR_GLSL}
+float body(vec2 p, float rad) {
+  // Unwind the spiral: the same noise, sheared further round the nearer it is to the eye.
+  float a = -1.75 * log(max(rad, 0.05) / 0.2) - uTurn;
+  float c = cos(a);
+  float s = sin(a);
+  vec2 q = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+  vec2 z = q / max(rad, 0.001);
+  float z2 = z.x * z.x - z.y * z.y;
+  float arm = (z2 * z2 - 4.0 * z.x * z.x * z.y * z.y) * 0.5 + 0.5; // four arms
+  float n = texture2D(tNoise, q * 0.42 + 0.21).r * 0.6 + texture2D(tNoise, q * 1.3).g * 0.4;
+  return n * 0.75 + arm * 0.42 * smoothstep(0.15, 0.4, rad) + (1.0 - rad) * 0.55;
+}
+void main() {
+  float rad = length(vP);
+  if (rad > 0.999) discard;
+  float b = body(vP, rad);
+  float a = smoothstep(0.56, 0.98, b) * smoothstep(1.0, 0.7, rad) * smoothstep(0.085, 0.13, rad);
+  if (a < 0.005) discard;
+  vec2 to = normalize(uSunDir.xz + 1e-4) * 0.025;
+  float relief = b - body(vP + to, length(vP + to));
+  float lit = clamp(0.62 + relief * 4.5, 0.2, 1.15);
+  if (cameraPosition.y < vWorld.y) lit *= 0.4;
+  vec3 lamp = uDay > 0.03 ? uSunCol * uDay : vec3(0.13, 0.17, 0.28);
+  vec3 col = lamp * lit * 0.95 + mix(uHorizon, uTop, 0.35) * 0.4;
+  col += vec3(0.62, 0.72, 1.0) * flashAt(vWorld);
+  gl_FragColor = vec4(throughAir(col, vWorld), a * 0.94 * uK);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    });
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.position.y = this.stormBase + tall * 0.2;
+    mesh.scale.set(st.r * HURRICANE * 1.04, 1, st.r * HURRICANE * 1.04);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 5.5;
+    this.group.add(mesh);
+    this.spirals.push({ mesh, spell: st.spell!, turn, k });
+  }
+
+  /** Where a tempest stood at a moment, and how strongly it showed. */
+  private at(st: Tempest, tick: number, now: number): { x: number; z: number; k: number } {
+    if (st.spell) return spellPlace(st.spell, tick, now, this.size);
+    const back = Math.min(0, tick - now) / 6;
+    return { x: st.x + st.vx * back - this.size / 2, z: st.y + st.vy * back - this.size / 2, k: tick >= st.startTick ? 1 : 0 };
   }
 
   private addColumn(c: SmokeColumn): void {
@@ -185,21 +336,30 @@ export class Weather {
         d[o + 5] = rest[o + 5] * fade;
       }
     }
-    const lost = this.size / 2;
+    const turn = this.clock * (this.calm ? 0.015 : 0.085);
     for (const s of this.storms) {
-      const back = Math.min(0, tick - now) / 6;
-      const x = s.storm.x + s.storm.vx * back - lost;
-      const z = s.storm.y + s.storm.vy * back - lost;
-      const there = tick >= s.storm.startTick ? 1 : 0;
+      const { x, z, k } = this.at(s.storm, tick, now);
+      // Winds circle a low against the clock, as seen from above.
+      const spin = s.storm.kind === 'hurricane';
+      const c = spin ? Math.cos(-turn) : 1;
+      const sn = spin ? Math.sin(-turn) : 0;
       for (let i = s.first; i < s.first + s.count; i++) {
         const o = i * STRIDE;
         // The towers turn over slowly.
-        const boil = Math.sin(this.clock * 0.35 + i * 1.7) * s.storm.r * 0.014;
-        d[o] = rest[o] + x + boil;
+        const boil = Math.sin(this.clock * 0.35 + i * 1.7) * Math.min(s.storm.r, 110) * (spin ? 0.006 : 0.014);
+        d[o] = rest[o] * c - rest[o + 2] * sn + x + boil;
         d[o + 1] = rest[o + 1] + boil * rest[o + 9];
-        d[o + 2] = rest[o + 2] + z;
-        d[o + 5] = rest[o + 5] * there;
+        d[o + 2] = rest[o] * sn + rest[o + 2] * c + z;
+        d[o + 5] = rest[o + 5] * Math.min(1, k * 1.3);
       }
+    }
+    for (const sp of this.spirals) {
+      const { x, z, k } = spellPlace(sp.spell, tick, now, this.size);
+      sp.mesh.position.x = x;
+      sp.mesh.position.z = z;
+      sp.mesh.visible = k > 0;
+      sp.turn.value = -turn;
+      sp.k.value = Math.min(1, k * 1.3);
     }
     for (const c of this.columns) this.moveColumn(c);
     this.placeRain(tick, now);
@@ -290,17 +450,24 @@ export class Weather {
   }
 
   // ---- rain, snow and lightning ----
-  private buildRain(storms: Storm[]): void {
-    const uStorm = { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, 0, 0, 0)) };
-    const own = { ...this.air, uStorm, uBase: { value: this.stormBase }, tNoise: { value: this.tex.noise } };
+  private buildRain(storms: Tempest[]): void {
+    const uStorm = { value: Array.from({ length: WET }, () => new THREE.Vector4(0, 0, 0, 0)) };
+    // How the wind takes each one's rain: slant, circling, heaviness, blown flat (blizzards).
+    const gust = (s: Tempest) => (s.kind === 'hurricane' ? [0.55, 1, 1.5, 0] : s.kind === 'deluge' ? [0.06, 0, 1.9, 0] : s.kind === 'blizzard' ? [0.3, 0, 1.6, 1] : s.kind === 'thunder' ? [0.16, 0, 0.4, 0] : [0.1, 0, 1, 0]);
+    const uGust = { value: Array.from({ length: WET }, (_, i) => new THREE.Vector4(...(storms[i] ? gust(storms[i]) : [0, 0, 0, 0]))) };
+    const own = { ...this.air, uStorm, uGust, uBase: { value: this.stormBase }, tNoise: { value: this.tex.noise } };
     const drops = this.tier === 'low' ? 350 : this.tier === 'medium' ? 1300 : 2600;
     const wet = storms.map((s, i) => ({ s, i })).filter(({ i }) => !this.storms[i].cold);
     const icy = storms.map((s, i) => ({ s, i })).filter(({ i }) => this.storms[i].cold);
-    const scatter = (list: typeof wet, each: number, ends: number) => {
-      const seed = new Float32Array(list.length * each * ends * 4);
-      const end = new Float32Array(list.length * each * ends * 2);
+    // Hard rain and blizzards get more drops than a passing storm.
+    const share = (s: Tempest) => (s.kind === 'storm' ? 1 : s.kind === 'thunder' ? 0.6 : 2);
+    const scatter = (list: typeof wet, one: number, ends: number) => {
+      const total = list.reduce((n, { s }) => n + Math.round(one * share(s)), 0) * ends;
+      const seed = new Float32Array(total * 4);
+      const end = new Float32Array(total * 2);
       let k = 0;
       for (const { s, i } of list) {
+        const each = Math.round(one * share(s));
         for (let q = 0; q < each; q++) {
           const a = hash2(s.id, q, 1) * Math.PI * 2;
           const r = Math.sqrt(hash2(s.id, q, 2)) * 0.9;
@@ -325,21 +492,40 @@ export class Weather {
         vertexShader: /* glsl */ `
 attribute vec4 aSeed;
 attribute vec2 aEnd;
-uniform vec4 uStorm[4];
+uniform vec4 uStorm[${WET}];
+uniform vec4 uGust[${WET}];
 uniform float uBase;
 uniform float uTime;
 varying float vA;
 void main() {
   vec4 s = uStorm[int(aEnd.y + 0.5)];
+  vec4 g = uGust[int(aEnd.y + 0.5)];
   float drop = fract(aSeed.y - uTime * ${snow ? '(0.045 + 0.03 * aSeed.w)' : '(1.0 + 0.5 * aSeed.w)'} );
   vec3 p = vec3(s.x + aSeed.x * s.z, drop * uBase, s.y + aSeed.z * s.z);
-  ${snow ? 'p.xz += vec2(sin(uTime * 0.9 + aSeed.w * 40.0), cos(uTime * 0.7 + aSeed.y * 40.0)) * 2.2;' : 'p.y += aEnd.x * (4.0 + 5.0 * aSeed.w); p.x += (uBase - p.y) * 0.10;'}
-  vA = s.w * smoothstep(0.0, 0.08, drop) * smoothstep(1.0, 0.85, drop) ${snow ? '' : '* (1.0 - aEnd.x * 0.85)'};
+  ${
+    snow
+      ? `p.xz += vec2(sin(uTime * 0.9 + aSeed.w * 40.0), cos(uTime * 0.7 + aSeed.y * 40.0)) * 2.2;
+  float rim = 1.0;
+  if (g.w > 0.5) {
+    // Driven level across the whole spell, back in on the windward side.
+    float along = fract(aSeed.x * 0.5 + 0.5 + uTime * (26.0 + 22.0 * aSeed.w) / s.z);
+    p.x = s.x + (along * 2.0 - 1.0) * s.z;
+    p.y = (0.1 + 0.9 * aSeed.y) * uBase * 0.55 * (0.4 + 0.6 * drop) + 3.0 * sin(uTime * 2.0 + aSeed.w * 40.0);
+    rim = smoothstep(1.0, 0.75, length(p.xz - s.xy) / s.z);
+    drop = 0.5;
+  }`
+      : `p.y += aEnd.x * (4.0 + 5.0 * aSeed.w) * max(1.0, g.z);
+  vec2 wind = g.y > 0.5 ? normalize(vec2(aSeed.z, -aSeed.x) + 1e-3) : vec2(1.0, 0.0);
+  p.xz += wind * (uBase - p.y) * g.x;
+  // The eye stays dry.
+  float rim = g.y > 0.5 ? smoothstep(0.12, 0.2, length(aSeed.xz)) : 1.0;`
+  }
+  vA = s.w * smoothstep(0.0, 0.08, drop) * smoothstep(1.0, 0.85, drop) ${snow ? '* g.z' : '* (1.0 - aEnd.x * 0.85) * g.z'} * rim;
   vec4 mv = viewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = clamp(420.0 / -mv.z, 1.0, 6.0);
+  gl_PointSize = clamp((g.w > 0.5 ? 760.0 : 420.0) / -mv.z, 1.0, 7.0);
   // Flakes smaller than a pixel fade instead of turning into dots.
-  vA *= clamp(420.0 / -mv.z, 0.25, 1.0);
+  vA *= clamp((g.w > 0.5 ? 760.0 : 420.0) / -mv.z, 0.25, 1.0);
 }`,
         fragmentShader: /* glsl */ `
 uniform float uDay;
@@ -383,19 +569,23 @@ void main() {
         side: THREE.DoubleSide,
         vertexShader: /* glsl */ `
 attribute vec2 aWhich;
-uniform vec4 uStorm[4];
+uniform vec4 uStorm[${WET}];
+uniform vec4 uGust[${WET}];
 uniform float uBase;
 varying vec3 vP;
 varying vec3 vN;
 varying vec3 vLoc;
 varying float vA;
+varying float vPale;
 void main() {
   vec4 s = uStorm[int(aWhich.x + 0.5)];
+  vec4 g = uGust[int(aWhich.x + 0.5)];
   vec3 p = vec3(position.x * aWhich.y * s.z, position.y * uBase * 1.12, position.z * aWhich.y * s.z);
-  p.x += (1.0 - position.y) * uBase * 0.10;
+  p.x += (1.0 - position.y) * uBase * min(g.x, 0.2);
+  vPale = g.w;
   vLoc = vec3(atan(position.z, position.x) * aWhich.y, position.y, aWhich.y);
   vN = normal;
-  vA = s.w;
+  vA = s.w * g.z * (g.y > 0.5 ? 0.25 : 1.0);
   p.xz += s.xy;
   vP = p;
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -411,6 +601,7 @@ varying vec3 vP;
 varying vec3 vN;
 varying vec3 vLoc;
 varying float vA;
+varying float vPale;
 void main() {
   vec3 view = normalize(cameraPosition - vP);
   float facing = abs(dot(normalize(vN.xz), normalize(view.xz + 1e-4)));
@@ -421,7 +612,7 @@ void main() {
   a *= smoothstep(0.0, 0.55, facing) * smoothstep(0.0, 0.22, vLoc.y) * smoothstep(1.0, 0.82, vLoc.y);
   // From straight above the veils would show as rings, so they only read from the side.
   a *= smoothstep(0.97, 0.6, view.y);
-  vec3 col = mix(vec3(0.30, 0.36, 0.44), uHorizon, 0.35) * (0.05 + 0.75 * uDay) + vec3(0.6, 0.7, 1.0) * uFlash.w * 0.25;
+  vec3 col = mix(mix(vec3(0.30, 0.36, 0.44), vec3(0.95, 0.98, 1.05), vPale), uHorizon, 0.35) * (0.05 + 0.75 * uDay) + vec3(0.6, 0.7, 1.0) * uFlash.w * 0.25;
   gl_FragColor = vec4(col, a * vA * 0.42);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -433,86 +624,108 @@ void main() {
     this.group.add(shafts, lines);
     this.rain = { lines, flakes, shafts, uniforms: { uStorm } };
 
-    this.bolt = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
-    this.bolt.visible = false;
-    this.bolt.frustumCulled = false;
-    this.bolt.renderOrder = 7;
-    this.group.add(this.bolt);
+    // One channel at a time for a storm; dry thunder throws several at once.
+    const pool = storms.some((s) => s.kind === 'thunder') ? (this.tier === 'low' ? 5 : 10) : 1;
+    for (let k = 0; k < pool; k++) {
+      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 7;
+      this.group.add(mesh);
+      this.bolts.push({ mesh, left: 0 });
+    }
   }
 
   private placeRain(tick: number, now: number): void {
     if (!this.rain) return;
-    const back = Math.min(0, tick - now) / 6;
     this.storms.forEach(({ storm: s }, i) => {
-      this.rain!.uniforms.uStorm.value[i].set(s.x + s.vx * back - this.size / 2, s.y + s.vy * back - this.size / 2, s.r, tick >= s.startTick ? 0.45 + 0.55 * s.power : 0);
+      const { x, z, k } = this.at(s, tick, now);
+      this.rain!.uniforms.uStorm.value[i].set(x, z, s.r, k * (0.45 + 0.55 * s.power));
     });
   }
 
-  /** Strong storms spark every few seconds: a jagged channel and a flash that lights cloud and ground. */
+  /** Strong storms spark every few seconds, dry thunder many times faster: jagged channels, and a flash that lights cloud and ground. */
   private strike(dt: number, tick: number, now: number): void {
     const flash = this.air.uFlash.value;
-    if (this.boltLeft > 0) {
-      this.boltLeft -= dt;
+    this.flashWait -= dt;
+    if (this.flashLeft > 0) {
+      this.flashLeft -= dt;
       // Two quick pulses, then an afterglow.
-      const t = 0.42 - this.boltLeft;
-      flash.w = this.boltLeft <= 0 ? 0 : (t < 0.07 ? 1 : t < 0.12 ? 0.25 : t < 0.2 ? 0.85 : Math.max(0, 0.5 - (t - 0.2) * 2.3)) * 1.25;
-      if (this.bolt) this.bolt.visible = this.boltLeft > 0.2;
+      const t = 0.42 - this.flashLeft;
+      flash.w = this.flashLeft <= 0 ? 0 : (t < 0.07 ? 1 : t < 0.12 ? 0.25 : t < 0.2 ? 0.85 : Math.max(0, 0.5 - (t - 0.2) * 2.3)) * 1.25;
+    }
+    for (const b of this.bolts) {
+      if (b.left <= 0) continue;
+      b.left -= dt;
+      b.mesh.visible = b.left > 0;
+      (b.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(1, b.left / 0.15);
     }
     if (this.calm) return;
     for (const s of this.storms) {
-      if (s.cold || s.storm.power < 0.5 || tick < s.storm.startTick) continue;
+      const st = s.storm;
+      const dry = st.kind === 'thunder';
+      if (s.cold || (!dry && st.power < 0.5) || tick < st.startTick) continue;
       s.next -= dt;
       if (s.next > 0) continue;
       s.bolts++;
-      s.next = 3.5 + 7 * hash2(s.storm.id, s.bolts, 5) * (1.6 - s.storm.power);
-      this.strikeNow(s.storm, s.bolts, tick, now);
+      s.next = dry ? 0.12 + 0.55 * hash2(st.id, s.bolts, 5) * (1.5 - st.power) : 3.5 + 7 * hash2(st.id, s.bolts, 5) * (1.6 - st.power);
+      this.strikeNow(st, s.bolts, tick, now);
+      if (dry && hash2(st.id, s.bolts, 6) < 0.5) this.strikeNow(st, s.bolts + 5000, tick, now);
     }
   }
 
-  private strikeNow(st: Storm, nth: number, tick: number, now: number): void {
-    if (!this.bolt) return;
+  private strikeNow(st: Tempest, nth: number, tick: number, now: number): void {
+    const bolt = this.bolts[this.boltAt++ % this.bolts.length];
+    if (!bolt) return;
     const h = (j: number) => hash2(st.id ^ (nth * 7919), j, 9);
-    const back = Math.min(0, tick - now) / 6;
+    const at = this.at(st, tick, now);
+    const v = Math.min(st.r, this.size * 0.075);
     const a = h(1) * Math.PI * 2;
-    const r = Math.sqrt(h(2)) * st.r * 0.6;
-    const x = st.x + st.vx * back - this.size / 2 + Math.cos(a) * r;
-    const z = st.y + st.vy * back - this.size / 2 + Math.sin(a) * r;
+    const r = Math.sqrt(h(2)) * st.r * (st.kind === 'thunder' ? 0.88 : 0.6);
+    const x = at.x + Math.cos(a) * r;
+    const z = at.z + Math.sin(a) * r;
     const pos: number[] = [];
     const branch = (px: number, py: number, pz: number, to: number, w: number, depth: number, salt: number) => {
       const n = 9;
       const dy = (to - py) / n;
       for (let k = 0; k < n; k++) {
-        const nx = px + (h(salt + k * 3) - 0.5) * st.r * 0.16;
-        const nz = pz + (h(salt + k * 3 + 1) - 0.5) * st.r * 0.16;
+        const nx = px + (h(salt + k * 3) - 0.5) * v * 0.16;
+        const nz = pz + (h(salt + k * 3 + 1) - 0.5) * v * 0.16;
         const ny = py + dy;
         const ww = w * (1 - k / (n * 1.6));
         // Two crossed ribbons read as a line from any side.
         for (const [ox, oz] of [[ww, 0], [0, ww]]) pos.push(px - ox, py, pz - oz, px + ox, py, pz + oz, nx + ox, ny, nz + oz, px - ox, py, pz - oz, nx + ox, ny, nz + oz, nx - ox, ny, nz - oz);
-        if (depth > 0 && h(salt + k * 3 + 2) > 0.62) branch(nx, ny, nz, Math.max(to, ny - st.r * 0.25), ww * 0.45, depth - 1, salt + 100 + k * 40);
+        if (depth > 0 && h(salt + k * 3 + 2) > 0.62) branch(nx, ny, nz, Math.max(to, ny - v * 0.25), ww * 0.45, depth - 1, salt + 100 + k * 40);
         px = nx;
         py = ny;
         pz = nz;
       }
     };
-    branch(x, this.stormBase + st.r * 0.1, z, 0, this.size * 0.00075, 1, 20);
+    branch(x, this.stormBase + v * (st.kind === 'thunder' ? 0.75 : 0.1), z, 0, this.size * (st.kind === 'thunder' ? 0.0008 : 0.00075), 1, 20);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
-    this.bolt.geometry.dispose();
-    this.bolt.geometry = g;
+    bolt.mesh.geometry.dispose();
+    bolt.mesh.geometry = g;
+    bolt.mesh.visible = true;
+    bolt.left = st.kind === 'thunder' ? 0.45 : 0.22;
+    // However many bolts fall, the whole scene never lights up more than about once a second: faster flicker can harm.
+    if (this.flashWait > 0) return;
+    this.flashWait = 1.1;
+    this.flashLeft = 0.42;
     this.air.uFlash.value.set(x, this.stormBase * 0.9, z, 0);
-    this.boltLeft = 0.42;
   }
 
   private clearRain(): void {
-    for (const o of [this.rain?.lines, this.rain?.flakes, this.rain?.shafts, this.bolt]) {
+    for (const o of [this.rain?.lines, this.rain?.flakes, this.rain?.shafts, ...this.bolts.map((b) => b.mesh), ...this.spirals.map((s) => s.mesh)]) {
       if (!o) continue;
       this.group.remove(o);
       o.geometry.dispose();
       (o.material as THREE.Material).dispose();
     }
     this.rain = undefined;
-    this.bolt = undefined;
-    this.boltLeft = 0;
+    this.bolts = [];
+    this.spirals = [];
+    this.flashLeft = this.flashWait = 0;
     this.air.uFlash.value.w = 0;
   }
 

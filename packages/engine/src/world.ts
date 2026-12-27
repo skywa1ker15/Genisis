@@ -8,10 +8,11 @@ import { SEA_LEVEL, SHALLOW_DEPTH, Water, generateStaticWorld, type StaticWorld 
 import { dailyStep, envStep } from './environment.ts';
 import { Life, type SpeciesInfo } from './organisms.ts';
 import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
+import { newClimate, upheavalDaily, upheavalHourly, type Climate, type Scar, type Spell } from './upheaval.ts';
 import { geologyDaily, type Geology } from './geology.ts';
 import { newVolcano, volcanoDaily, type VolcanoState } from './volcano.ts';
 
-export const SNAPSHOT_SCHEMA = 5;
+export const SNAPSHOT_SCHEMA = 6;
 
 export interface Storm {
   id: number;
@@ -71,6 +72,12 @@ export interface World {
   fires: Fire[];
   drought: { active: boolean; startTick: number; endTick: number };
   volcano: VolcanoState;
+  /** Extraordinary weather and other passing upheavals now under way (see upheaval.ts). */
+  spells: Spell[];
+  /** The long swing of the climate: ice ages and warm ages, in °C against the founding climate. */
+  climate: Climate;
+  /** Marks left on the land by impacts and quakes, newest last. */
+  scars: Scar[];
   /** How the island has grown since it was raised; null for a world whose terrain never changes. */
   geo: Geology | null;
   nextId: number;
@@ -150,6 +157,9 @@ export function createWorld(seed: number, size = 768): World {
     drought: { active: false, startTick: 0, endTick: 0 },
     volcano: newVolcano(seed),
     geo: null,
+    spells: [],
+    climate: newClimate(),
+    scars: [],
     nextId: 1,
     heightDelta: new Map(),
     events: [],
@@ -195,16 +205,29 @@ export function step(world: World, ticks: number, afterTick?: (world: World) => 
     // A planet without life (new, or saved before creatures existed) is seeded once.
     if (!world.lifeSeeded) seedLife(world);
     world.tick++;
-    if (world.tick % ENV_STEP_TICKS === 0) envStep(world);
+    if (world.tick % ENV_STEP_TICKS === 0) {
+      envStep(world);
+      upheavalHourly(world);
+    }
     lifeStep(world);
     if (world.tick % TICKS_PER_DAY === 0) {
       dailyStep(world);
       volcanoDaily(world);
       geologyDaily(world);
+      upheavalDaily(world);
       lifeDaily(world);
     }
     if (afterTick) afterTick(world);
   }
+}
+
+/**
+ * Mix numbers from outside into the world's dice. Left alone, a world's whole future follows from its
+ * seed; stirred with true random numbers, what happens next is decided by nothing and known to no one.
+ */
+export function stir(world: World, entropy: ArrayLike<number>): void {
+  const state = world.rng.state();
+  world.rng = new Rng(state.map((v, k) => (v ^ (entropy[k % entropy.length] ?? 0)) >>> 0 || 0x9e3779b9));
 }
 
 export function drainCensus(world: World): Census {
