@@ -369,6 +369,8 @@ button.tie:hover { background: var(--fill); }
 .observe b { font-size: 14px; } .observe span { font-size: 13px; color: var(--accent); min-width: 118px; }
 .observe .btn { width: auto; padding: 11px 16px; font-size: 14px; flex: none; }
 
+.mini.on:hover { background: #f0c274; }
+
 /* ---- Speed of the recording ---- */
 .speed { appearance: none; -webkit-appearance: none; flex: none; width: 44px; height: 40px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--fill); color: inherit; font-size: 13px; font-weight: 600; text-align: center; text-align-last: center; cursor: pointer; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .speed option { background: var(--panel-solid); color: var(--text); }
@@ -426,7 +428,7 @@ button.tie:hover { background: var(--fill); }
 }
 @media (max-height: 480px) and (min-width: 560px) and (max-width: 899px) { .dossier, .dossier.tall { top: 8px; right: 8px; width: 340px; bottom: calc(var(--tabs-h) + 8px); z-index: 14; } }
 @media (min-width: 900px) {
-  .layers { right: auto; left: 16px; bottom: 16px; width: 380px; }
+  .layers { right: auto; left: 16px; bottom: 92px; width: 380px; }
   .layer-list { flex-wrap: wrap; }
   .layers.folded { width: 300px; padding-top: 2px; }
 }

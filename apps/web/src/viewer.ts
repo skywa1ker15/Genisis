@@ -93,7 +93,7 @@ export class Viewer {
   private speed = 1;
   /** Watching one animal with nothing drawn over the world. */
   private quiet = false;
-  /** Pixels at the bottom and right covered by a panel: the view is centred in what is left. */
+  /** Pixels at the bottom and right (or, below zero, the left) covered by a panel: the view is centred in what is left. */
   private inset = { bottom: 0, right: 0 };
   private clock = new THREE.Clock();
   private creatures?: CreatureLayer;
@@ -252,7 +252,7 @@ export class Viewer {
       const far = reach * (1.4 + 2.0 * narrow);
       const tilt = 0.44 + 0.38 * narrow;
       this.camera.position.set(x, Math.sin(tilt) * far, z + Math.cos(tilt) * far);
-      this.controls.minDistance = this.hscale * 0.14;
+      this.controls.minDistance = this.hscale * 0.08;
       // Far enough out to take in the whole width of the island on a tall screen.
       this.controls.maxDistance = Math.max(size * 1.9, far * 1.4, (reach * 1.3) / (Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * Math.min(1, this.camera.aspect)));
       this.controls.update();
@@ -373,11 +373,11 @@ export class Viewer {
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
-    const free = { w: Math.max(80, w - this.inset.right), h: Math.max(80, h - this.inset.bottom) };
+    const free = { w: Math.max(80, w - Math.abs(this.inset.right)), h: Math.max(80, h - this.inset.bottom) };
     const far = Math.min(c.maxDistance, Math.max((deep / tan) * (h / free.h), (wide / tan) * (h / free.w)) * 1.08 + this.hscale * 0.5);
     this.above ??= { target: c.target.clone(), offset, far };
     this.above.far = far;
-    this.controls.minDistance = this.hscale * 0.14;
+    this.controls.minDistance = this.hscale * 0.08;
     this.marker.visible = false;
     // A hair off the vertical, so that north stays up.
     this.fly(new THREE.Vector3(x, 0, z), new THREE.Vector3(0, far, far * 0.002), 0.9);

@@ -55,7 +55,7 @@ export const HABITAT_COLOURS: Record<string, string> = {
 };
 
 /** Digests meat well enough to live by hunting, as the engine draws the line. */
-const HUNTS = 0.3;
+const HUNTS = 0.42;
 
 /** Texels along one side at most: the map is sampled every few cells when it is wider. */
 const SIDE = 640;

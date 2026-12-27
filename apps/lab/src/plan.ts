@@ -39,6 +39,8 @@ export interface Job {
   start: string;
 }
 
+/** Fewer animals than this when an experiment is to begin and there is nothing to experiment on: the seed is left out, and said to be. */
+export const LEAST = 100;
 const NOISE = 'by more than chance';
 const BRANCH = 'Each seed is one world, lived in untouched for the warm-up years and then copied: every arm starts from the same animals, plants and ground. ';
 const REPEAT = '“control-b” is the untouched world again with other dice, and shows how far apart chance alone sets two worlds: “more than chance” means a larger difference than that (root mean square over the seeds, on a ratio scale). ';
@@ -104,7 +106,7 @@ export const TESTS: TestSpec[] = [
   },
   {
     id: 'F', title: 'The same start, other dice', question: 'How differently does the same world turn out when only chance differs?',
-    method: 'One founding island, copied, each copy stirred with other random numbers before its first tick; here a seed is a set of dice, and the island is always that of the first seed. “repeat” runs the first copy a second time with the same dice.',
+    method: 'One island, lived in untouched for the warm-up years if there are any, then copied, each copy stirred with other random numbers at the moment of copying; here a seed is a set of dice, and the island is always that of the first seed. “repeat” runs the first copy a second time with the same dice.',
     criteria: {
       repeatable: 'with the same dice the final worlds are identical to the last byte, so any difference between copies comes from the dice',
       numbers: 'the largest final population among the copies is at least 1.5 times the smallest',
@@ -224,7 +226,7 @@ export interface Result {
   notable: [number, string][];
   /** What was done, in numbers. */
   done: Record<string, number | string>;
-  ended: 'years' | 'generations' | 'empty';
+  ended: 'years' | 'generations' | 'empty' | 'time';
   hash: string;
   ticksPerSecond: number;
   names: { acts: string[]; techs: string[]; deaths: string[]; genes: string[] };

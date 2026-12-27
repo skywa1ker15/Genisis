@@ -208,7 +208,7 @@ function readCrafts(world: World): void {
       const pop = w.readings.find((r) => r[0] === sp)?.[1].at(-1)?.pop ?? 0;
       if (held < 80 || held < pop * 0.4) continue;
       const r = w.readings.find((q) => q[0] === sp)![1].at(-1)!;
-      tell(world, `trad${c.tech},${sp}`, { type: 'tradition', significance: 4, title: `${T.short} has become the way of the ${nameOf(world, sp)}: ${pct(held, pop)} of them now do it`, detail: { tech: T.key, causes: [`First worked out by one of the ${nameOf(world, c.firstSpecies)} ${num((world.tick - c.firstTick) / TICKS_PER_DAY)} days ago`, `Worked out alone ${num(c.found)} times and learned from another ${num(c.taught)} times since, over all kinds`, `Plants where they live stand at ${r.plants} of 255`] }, refKind: 'species', refId: sp, x: r.x, y: r.y }, 5000);
+      tell(world, `trad${c.tech},${sp}`, { type: 'tradition', significance: w.told.some((t) => t[0].startsWith(`trad${c.tech},`)) ? 2 : 5, title: `${T.short} has become the way of the ${nameOf(world, sp)}: ${pct(held, pop)} of them now do it`, detail: { tech: T.key, causes: [`First worked out by one of the ${nameOf(world, c.firstSpecies)} ${num((world.tick - c.firstTick) / TICKS_PER_DAY)} days ago`, `Worked out alone ${num(c.found)} times and learned from another ${num(c.taught)} times since, over all kinds`, `Plants where they live stand at ${r.plants} of 255`] }, refKind: 'species', refId: sp, x: r.x, y: r.y }, 5000);
     }
   }
 }

@@ -577,7 +577,7 @@ void main() {
     float d = length(vUv - at) / (0.16 + 0.34 * life);
     a += (1.0 - smoothstep(0.2, 1.0, d)) * (1.0 - life) * smoothstep(0.0, 0.12, life);
   }
-  a *= vLook.y * 0.5 * smoothstep(1.0, 0.8, max(abs(vUv.x), abs(vUv.y)));
+  a *= vLook.y * 0.75 * smoothstep(1.0, 0.8, max(abs(vUv.x), abs(vUv.y)));
   if (a < 0.01) discard;
   gl_FragColor = vec4(vec3(0.62, 0.52, 0.38) * mix(0.16, 0.95, vLook.z), a);
   #include <tonemapping_fragment>

@@ -6,7 +6,11 @@
  *   npx tsx apps/lab/src/run.ts --test A,B --size 160 --years 5 --seeds 1,2,3 --out .local/lab
  *   --warm Y       years lived before the experiment begins   --workers N   worlds at once (1–3)
  *   --tech NAME    technique for E and G (roots, shore…)      --gens N      generations H runs to (1000)
+ *   --engine DIR   take the engine from this folder, not packages/engine
  *   --start FILE   begin from a saved world, not a new island --save S      seconds between saves (60)
+ *   --years A:20,B:4   years test by test        --dice 1,2,3,4   sets of dice for F, if not --seeds
+ *   --minutes N    stop any run at its next reading after N real minutes, and judge what there is
+ *   --worlds       grow the starting worlds only, say how many animals each holds, and stop
  *   --plan         print questions, criteria and runs, and stop
  *   --assess       read outcomes from the runs already finished in --out, and stop
  *   --fresh        throw away everything in --out first       --measure     time several sizes, and stop
@@ -20,6 +24,7 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import { assess, type Distance, type Verdict } from './assess.ts';
 import { jobName, testOf, worldName, type Job, type Result, type TestSpec } from './plan.ts';
 import type { Task } from './worker.ts';
@@ -33,10 +38,10 @@ const { values: arg } = parseArgs({
   options: {
     test: { type: 'string', default: 'A,B,C,D,E,F,G,H' }, size: { type: 'string' }, years: { type: 'string' }, warm: { type: 'string' }, seeds: { type: 'string' }, out: { type: 'string', default: join(REPO, '.local/lab') },
     workers: { type: 'string', default: '3' }, tech: { type: 'string' }, gens: { type: 'string', default: '1000' }, start: { type: 'string', default: '' }, save: { type: 'string', default: '60' },
-    plan: { type: 'boolean', default: false }, assess: { type: 'boolean', default: false }, fresh: { type: 'boolean', default: false }, measure: { type: 'boolean', default: false },
+    plan: { type: 'boolean', default: false }, assess: { type: 'boolean', default: false }, fresh: { type: 'boolean', default: false }, engine: { type: 'string', default: join(REPO, 'packages/engine') }, measure: { type: 'boolean', default: false }, dice: { type: 'string' }, minutes: { type: 'string', default: '0' }, worlds: { type: 'boolean', default: false },
   },
 });
-const number = (name: 'size' | 'years' | 'warm' | 'workers' | 'gens' | 'save'): number | undefined => {
+const number = (name: 'minutes' | 'size' | 'warm' | 'workers' | 'gens' | 'save'): number | undefined => {
   const v = arg[name];
   if (v === undefined) return undefined;
   const n = Number(v);
@@ -51,10 +56,12 @@ const specs = arg.test.toUpperCase().split(',').map((id) => {
   const spec = testOf(id.trim());
   const size = number('size') ?? spec.size;
   if (size < 64 || size % 1) throw new Error('--size must be a whole number of at least 64');
-  const years = number('years') ?? spec.years;
+  const own = arg.years?.includes(':') ? arg.years.toUpperCase().split(',').find((x) => x.startsWith(`${spec.id}:`))?.slice(2) : arg.years;
+  const years = own === undefined ? spec.years : Number(own);
+  if (!(years > 0)) throw new Error('--years must be a number above 0, or a list such as A:20,B:4');
   const warm = arg.start ? 0 : number('warm') ?? spec.warm;
   if (![years, warm].every((y) => Number.isInteger(+(y * 100).toFixed(6)))) throw new Error('--years and --warm must come to whole days (100 to a year)');
-  return { ...spec, size, years, warm, seeds: arg.seeds ? arg.seeds.split(',').map(Number) : spec.seeds };
+  return { ...spec, size, years, warm, seeds: (spec.id === 'F' && arg.dice ? arg.dice : arg.seeds)?.split(',').map(Number) ?? spec.seeds };
 });
 
 const jobsOf = (spec: TestSpec): Job[] => spec.seeds.flatMap((seed, k) => spec.arms.filter((arm) => arm !== 'repeat' || k === 0).map((arm) => ({
@@ -76,18 +83,19 @@ function freeze(): { lab: string; engine: string } {
   const kept = join(root, 'packages/engine/src');
   if (!existsSync(noteFile)) {
     rmSync(root, { recursive: true, force: true });
-    cpSync(join(REPO, 'packages/engine/src'), kept, { recursive: true });
+    cpSync(join(resolve(arg.engine), 'src'), kept, { recursive: true });
     const sum = createHash('sha256');
     for (const f of readdirSync(kept).sort()) sum.update(f).update(readFileSync(join(kept, f)));
     let commit = 'unknown';
     let changed = false;
     try {
       commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim();
-      changed = execFileSync('git', ['status', '--porcelain', 'packages/engine/src'], { cwd: REPO, encoding: 'utf8' }).trim() !== '';
+      const same = (f: string) => { try { return execFileSync('git', ['show', `HEAD:packages/engine/src/${f}`], { cwd: REPO, stdio: ['ignore', 'pipe', 'ignore'] }).equals(readFileSync(join(kept, f))); } catch { return false; } };
+      changed = !readdirSync(kept).every(same);
     } catch { /* not a git checkout: the checksum still says which engine it was */ }
     const schema = /SNAPSHOT_SCHEMA = (\d+)/.exec(readFileSync(join(kept, 'world.ts'), 'utf8'))?.[1] ?? '?';
     writeFileSync(join(root, 'package.json'), '{ "type": "module" }\n');
-    write(noteFile, JSON.stringify({ note: `GENESIS engine ${commit}${changed ? ' with uncommitted changes' : ''}, save format ${schema}, checksum ${sum.digest('hex').slice(0, 12)}`, copiedAt: new Date().toISOString() }));
+    write(noteFile, JSON.stringify({ note: `GENESIS engine ${commit}${changed ? ' with uncommitted changes' : ''}, save format ${schema}, SHA-256 of its sources ${sum.digest('hex').slice(0, 16)}`, copiedAt: new Date().toISOString() }));
   }
   const lab = join(root, 'apps/lab/src');
   mkdirSync(lab, { recursive: true });
@@ -205,9 +213,15 @@ async function main(): Promise<void> {
     const worldFile = (j: Job) => join(out, 'worlds', `${worldName(j)}.gns.gz`);
     const worlds = new Map(jobs.filter((j) => j.warm > 0 && !existsSync(resultFile(j)) && !existsSync(worldFile(j))).map((j) => [worldName(j), j]));
     const lost = await work([...worlds].map(([name, job]): Task => ({ what: 'world', name: `world-${name}`, job, dir: join(out, 'work', `world-${name}`), from: '', to: worldFile(job), engine, save })), lab);
-    const todo = jobs.filter((j) => !existsSync(resultFile(j)) && !(j.warm > 0 && !existsSync(worldFile(j))));
+    if (arg.worlds) {
+      const { decodeSnapshot } = (await import(pathToFileURL(join(lab, '../../../packages/engine/src/index.ts')).href)) as { decodeSnapshot: (b: Uint8Array) => { life: { alive: number } } };
+      for (const j of new Map(jobs.map((x) => [worldName(x), x])).values()) if (existsSync(worldFile(j))) say(`${worldName(j)}: ${decodeSnapshot(new Uint8Array(gunzipSync(readFileSync(worldFile(j))))).life.alive} animals`);
+      return;
+    }
+    // The longest first, so that no worker is left alone with one at the end.
+    const todo = jobs.sort((a, b) => b.years - a.years).filter((j) => !existsSync(resultFile(j)) && !(j.warm > 0 && !existsSync(worldFile(j))));
     say(`${jobs.length} runs: ${jobs.length - todo.length} already done or without a world, ${todo.length} to go, ${atOnce} at once`);
-    const failed = [...lost, ...(await work(todo.map((job): Task => ({ what: 'arm', name: jobName(job), job, dir: join(out, 'work', jobName(job)), from: job.start || (job.warm > 0 ? worldFile(job) : ''), to: resultFile(job), engine, save })), lab))];
+    const failed = [...lost, ...(await work(todo.map((job): Task => ({ what: 'arm', name: jobName(job), job, dir: join(out, 'work', jobName(job)), from: job.start || (job.warm > 0 ? worldFile(job) : ''), to: resultFile(job), engine, save, minutes: number('minutes') })), lab))];
     if (failed.length) process.exitCode = 1;
   }
   await judge(lab, engine, specs);

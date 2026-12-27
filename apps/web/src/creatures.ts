@@ -159,7 +159,7 @@ export class CreatureLayer {
     this.frames = replay ? replay.ticks.length : 0;
     this.settings = LEVELS[quality];
     // Animals keep the size they had on the founding island when the map grows around it.
-    this.unit = Math.max(1, (world.geo?.base.size ?? world.size) / 400);
+    this.unit = Math.max(1, (world.geo?.base.size ?? world.size) / 640);
     const n = this.slots;
     this.gait = new Float32Array(n);
     this.flap = new Float32Array(n);
@@ -656,7 +656,7 @@ export class CreatureLayer {
       const facing = (faceX !== 0 || faceZ !== 0) && pace < 0.7;
       if (facing && !flying) {
         // Friends lying or standing together settle side by side; everyone else looks the other in the eye.
-        const beside = act === Act.Bond ? [0.5, 0.14, 0][bondMood(s, mate, this.clock)] * (s < mate ? 1 : -1) : 0;
+        const beside = act === Act.Bond ? [0.5, 0.1, 0][bondMood(s, mate, this.clock)] * (s < mate ? 1 : -1) : 0;
         let d = Math.atan2(faceX, faceZ) + beside * Math.PI - this.heading[s];
         d -= Math.round(d / TAU) * TAU;
         turn = fresh ? d : d * k4;
@@ -706,7 +706,7 @@ export class CreatureLayer {
         paws = rise * 0.8;
         ahead = 0.34 * lunge - 0.1 * (1 - lunge);
         stride = Math.max(stride, 0.35 + 0.4 * lunge);
-        gap = 1.12;
+        gap = 1.24;
       } else if (act === Act.Bond) {
         const mood = bondMood(s, mate, this.clock);
         if (mood === 0) {
@@ -718,7 +718,7 @@ export class CreatureLayer {
           // Standing shoulder to shoulder, nibbling at the other's neck by turns.
           const mine = ramp(-0.1, 0.4, Math.sin(this.clock * 0.35 + (mate + s) + (s < mate ? 0 : Math.PI)));
           head = -0.1 + 0.3 * mine + 0.06 * mine * Math.sin(beat * 9);
-          gap = 0.62;
+          gap = 1.02;
         } else {
           // Play: a bow with the chest on the ground, a bounce, and round again.
           const turnIn = Math.sin(beat * 1.3);
@@ -728,7 +728,7 @@ export class CreatureLayer {
           rear = -0.34 * bow + 0.3 * hop * Math.max(0, Math.sin(beat * 7));
           head = -0.45 * bow;
           stride = Math.max(stride, 0.5 * hop);
-          gap = 1.35;
+          gap = 1.5;
         }
       } else if (act === Act.Craft) {
         // Bouts of scraping with the forefeet, then the muzzle goes in and the whole body hauls back.
@@ -850,8 +850,8 @@ export class CreatureLayer {
       this.shown[s] = 1;
       const o = s * POSE_FLOATS;
       P[o] = drawX;
-      // Tipping turns the body about its middle; this keeps the feet it stands on at ground level.
-      const tip = air > 0 || wet > 0.5 ? 0 : Math.abs(E[e + Ease.Pitch]) * 0.33;
+      // Tipping turns the body about its middle; this keeps the feet it stands on at ground level: the hind feet, with the chest down between flat forelegs in a play bow.
+      const tip = air > 0 || wet > 0.5 ? 0 : Math.abs(E[e + Ease.Pitch]) * 0.33 * (1 + 2 * Math.min(0, E[e + Ease.Paws]));
       P[o + 1] = lift + (tip - ramp(0.15, 1, dying) * 0.1) * scale;
       P[o + 2] = drawZ;
       P[o + 3] = this.heading[s];

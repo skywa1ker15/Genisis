@@ -619,7 +619,8 @@ export function writeSite(stateDir: string, site: string): void {
   const full = decodeSnapshot(new Uint8Array(gunzipSync(readFileSync(store.p('world.gns.gz')))));
   const world = gzipSync(encodeSnapshot(full, { annals: false }), { level: 9 });
   writeFileSync(join(site, 'world.gns.gz'), world);
-  writeFileSync(join(site, 'annals.bin.gz'), gzipSync(encodeAnnals(full), { level: 9 }));
+  const annals = gzipSync(encodeAnnals(full), { level: 9 });
+  writeFileSync(join(site, 'annals.bin.gz'), annals);
   let replay = null;
   if (meta.replay && existsSync(store.p('replay.bin.gz'))) {
     const r = readFileSync(store.p('replay.bin.gz'));
@@ -638,6 +639,7 @@ export function writeSite(stateDir: string, site: string): void {
     genesisAt: meta.genesisAt,
     lastRunAt: meta.lastRunAt,
     replay,
+    annals: { gzBytes: annals.byteLength, sha256: sha256(annals) },
   };
   writeFileSync(join(site, 'head.json'), JSON.stringify(head));
   writeFileSync(join(site, 'events.json'), JSON.stringify(store.events().reverse()));

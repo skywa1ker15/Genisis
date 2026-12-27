@@ -136,7 +136,7 @@ export class ReplayRecorder {
     const frames = this.frames;
     const slots = frames.reduce((m, f) => Math.max(m, f.n), 0);
     const lookCount = frames.reduce((a, f) => a + f.looks.length / LOOK_FIELDS, 0);
-    const header = new TextEncoder().encode(JSON.stringify({ v: 6, interval: this.interval, scale: frames[0]?.scale ?? 64, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
+    const header = new TextEncoder().encode(JSON.stringify({ v: 7, interval: this.interval, scale: frames[0]?.scale ?? 64, ticks: frames.map((f) => f.tick), slots, looks: lookCount }));
     const plane = frames.length * slots;
     const out = new Uint8Array(8 + header.length + plane * 5 + lookCount * (LOOK_BYTES + 1));
     out.set([0x47, 0x4e, 0x52, 0x31], 0); // "GNR1"
@@ -144,14 +144,20 @@ export class ReplayRecorder {
     out.set(header, 8);
     const base = 8 + header.length;
     out.fill(REPLAY_EMPTY, base, base + plane);
+    // Positions are kept as the step from the frame before: most animals are standing still, and nothing packs like nothing.
+    const zz = (d: number) => ((d << 17) >> 16) ^ ((d << 16) >> 31); // small steps either way become small numbers
     frames.forEach((f, k) => {
       const o = k * slots;
+      const p = k > 0 ? frames[k - 1] : null;
       for (let s = 0; s < f.n; s++) {
+        const known = p !== null && s < p.n;
+        const dx = zz((f.x[s] - (known ? p.x[s] : 0)) & 0xffff) & 0xffff;
+        const dy = zz((f.y[s] - (known ? p.y[s] : 0)) & 0xffff) & 0xffff;
         out[base + o + s] = f.act[s];
-        out[base + plane + o + s] = f.x[s] >> 8;
-        out[base + plane * 2 + o + s] = f.y[s] >> 8;
-        out[base + plane * 3 + o + s] = f.x[s] & 255;
-        out[base + plane * 4 + o + s] = f.y[s] & 255;
+        out[base + plane + o + s] = dx >> 8;
+        out[base + plane * 2 + o + s] = dy >> 8;
+        out[base + plane * 3 + o + s] = dx & 255;
+        out[base + plane * 4 + o + s] = dy & 255;
       }
     });
     const view = new DataView(out.buffer);
@@ -174,6 +180,7 @@ export function decodeReplay(bytes: Uint8Array): Replay {
   const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
   const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))) as { v?: number; interval: number; scale?: number; ticks: number[]; slots: number; looks?: number };
   const lookBytes = (h.v ?? 2) >= 6 ? LOOK_BYTES : h.v === 5 ? LOOK_BYTES_V5 : h.v === 4 ? LOOK_BYTES_V4 : h.v === 3 ? LOOK_BYTES_V3 : LOOK_BYTES_V2;
+  const steps = (h.v ?? 2) >= 7;
   const base = 8 + len;
   const frames = h.ticks.length;
   const plane = frames * h.slots;
@@ -216,8 +223,16 @@ export function decodeReplay(bytes: Uint8Array): Replay {
     const x = new Uint16Array(h.slots);
     const y = new Uint16Array(h.slots);
     for (let s = 0; s < h.slots; s++) {
-      x[s] = (bytes[base + plane + o + s] << 8) | bytes[base + plane * 3 + o + s];
-      y[s] = (bytes[base + plane * 2 + o + s] << 8) | bytes[base + plane * 4 + o + s];
+      const vx = (bytes[base + plane + o + s] << 8) | bytes[base + plane * 3 + o + s];
+      const vy = (bytes[base + plane * 2 + o + s] << 8) | bytes[base + plane * 4 + o + s];
+      if (steps) {
+        // An empty slot took no part: its place in the frame before is zero.
+        x[s] = ((vx >>> 1) ^ -(vx & 1)) + (k > 0 ? out.x[k - 1][s] : 0);
+        y[s] = ((vy >>> 1) ^ -(vy & 1)) + (k > 0 ? out.y[k - 1][s] : 0);
+      } else {
+        x[s] = vx;
+        y[s] = vy;
+      }
     }
     out.x.push(x);
     out.y.push(y);

@@ -593,7 +593,7 @@ function reframe(): void {
   const r = box.getBoundingClientRect();
   // Beside the world on a wide screen, under it on a phone.
   if (r.left > innerWidth * 0.3) viewer?.setInset(0, innerWidth - r.left);
-  else if (innerWidth >= 900) viewer?.setInset(0, 0);
+  else if (innerWidth >= 900) viewer?.setInset(0, -r.right);
   else viewer?.setInset(Math.min(innerHeight * 0.62, innerHeight - r.top), 0);
 }
 

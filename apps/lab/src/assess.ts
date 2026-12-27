@@ -1,5 +1,5 @@
 /** Reads outcomes off finished runs by the criteria in plan.ts. Nothing here can see a result before its rule was written. */
-import { turnovers, type Result, type Sample, type TestId, type TestSpec } from './plan.ts';
+import { LEAST, turnovers, type Result, type Sample, type TestId, type TestSpec } from './plan.ts';
 
 export interface Verdict {
   id: TestId;
@@ -13,8 +13,6 @@ export interface Verdict {
 /** The one thing borrowed from the engine: how far apart two mean genomes are. */
 export type Distance = (a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number) => number;
 
-/** Fewer animals than this at the start and a seed has nothing to experiment on. */
-const LEAST = 100;
 /** Share of seeds a check must hold in. */
 const MOST = 2 / 3;
 
@@ -241,7 +239,7 @@ const READ: Record<TestId, (c: Ctx) => void> = {
       return n;
     };
     c.findings.push(
-      `Generations reached (mean of the living): ${each(c, (a) => { const e = end(a.world); return `${whole(e.gen.mean)} after ${whole(e.day / 100)} years (native lines alone ${whole(e.gen.native)}, longest line ${whole(e.gen.max)}); ${a.world.ended === 'generations' ? (e.gen.mean >= target(a) ? 'stopped at the target' : 'stopped after 1.25 times as many turnovers of life as the target') : a.world.ended === 'empty' ? 'ended with no animal alive' : 'the years allowed ran out'}`; })}.`,
+      `Generations reached (mean of the living): ${each(c, (a) => { const e = end(a.world); return `${whole(e.gen.mean)} after ${whole(e.day / 100)} years (native lines alone ${whole(e.gen.native)}, longest line ${whole(e.gen.max)}); ${a.world.ended === 'generations' ? (e.gen.mean >= target(a) ? 'stopped at the target' : 'stopped after 1.25 times as many turnovers of life as the target') : a.world.ended === 'empty' ? 'ended with no animal alive' : a.world.ended === 'time' ? 'stopped when the real time allowed for the run was up' : 'the years allowed ran out'}`; })}.`,
       `Turnovers of life there (time passed over the mothers’ mean age at birth): ${each(c, (a) => `${whole(turnovers(a.world.series))}, one every ${fix(end(a.world).day / Math.max(1e-9, turnovers(a.world.series)), 0)} days`)}.`,
       `Readings with no animal alive: ${each(c, (a) => `${a.world.series.filter((s) => !s.pop).length} of ${a.world.series.length}`)}.`,
       `Kinds that arose on the island, came from the sea, and died out (a kind that evolved whole into another is not counted as lost): ${each(c, (a) => `${whole(a.world.kinds.filter((k) => k.origin === 'split' || k.origin === 'hybrid').length)}, ${whole(a.world.kinds.filter((k) => k.origin === 'sea').length)} and ${whole(died(a.world).length)}`)}.`,
@@ -279,8 +277,8 @@ export function assess(spec: TestSpec, results: Result[], missing: string[], dis
   const left: string[] = [];
   for (const [seed, arms] of [...by].sort((a, b) => a[0] - b[0])) {
     const need = spec.id === 'F' ? ['dice'] : spec.arms;
-    if (need.some((x) => !arms[x]?.series.length)) left.push(`seed ${seed} is left out: not every arm finished`);
-    else if (Object.values(arms)[0].before.pop < LEAST) left.push(`seed ${seed} is left out: only ${Object.values(arms)[0].before.pop} animals were alive when the experiment was to begin`);
+    if (Object.values(arms)[0].before.pop < LEAST) left.push(`seed ${seed} is left out: only ${Object.values(arms)[0].before.pop} animals were alive when the experiment was to begin`);
+    else if (need.some((x) => !arms[x]?.series.length)) left.push(`seed ${seed} is left out: not every arm finished`);
     else c.seeds.push({ seed, arms });
   }
   if (c.seeds.length) READ[spec.id](c);

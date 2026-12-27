@@ -9,7 +9,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { ACT_NAMES, DEATH_NAMES, GENE_NAMES, TECHNIQUES, TICKS_PER_DAY, decodeSnapshot, encodeSnapshot, step, type World } from '../../../packages/engine/src/index.ts';
 import { Meter, kindsOf } from './measure.ts';
 import { chill, daily, extra, found, newTrace, saveTrace, shake, treat, type Lab } from './treat.ts';
-import { turnovers, type Job, type Result, type Sample } from './plan.ts';
+import { LEAST, turnovers, type Job, type Result, type Sample } from './plan.ts';
 
 export interface Task {
   /** Grow the starting world of a seed, or run one arm of an experiment. */
@@ -23,6 +23,8 @@ export interface Task {
   engine: string;
   /** Real seconds between saves. */
   save: number;
+  /** Real minutes a run may take in all; it stops at the next reading after that (0 = no limit). */
+  minutes?: number;
 }
 interface State { snapshot: string; lab: Lab; before: Sample; series: Sample[]; notable: [number, string][]; ms: number }
 
@@ -37,9 +39,9 @@ const write = (file: string, data: string | Uint8Array): void => {
 };
 const pack = (world: World) => gzipSync(encodeSnapshot(world), { level: 1 });
 
-function run({ what, job, dir, from, to, engine, save }: Task): void {
+function run({ what, job, dir, from, to, engine, save, minutes = 0 }: Task): void {
   const stateFile = join(dir, 'state.json');
-  const days = (what === 'world' ? job.warm : job.years) * 100;
+  let days = (what === 'world' ? job.warm : job.years) * 100;
   // Growing a starting world, every experiment that shares it must get the same one.
   const plain: Job = { ...job, test: 'A', arm: 'world', every: 10 };
   const task = what === 'world' ? plain : job;
@@ -55,7 +57,8 @@ function run({ what, job, dir, from, to, engine, save }: Task): void {
     const lab: Lab = { startTick: world.tick, kind: 0, colder: 0, famine: 0, tech: 0, known: [], groupAreas: 0, done: { 'start day': world.tick / TICKS_PER_DAY } };
     world.events = [];
     const before = new Meter(world, task.every, lab.startTick).read();
-    if (what === 'arm') world = treat(world, job, lab, TECHNIQUES[Math.max(0, job.tech)].key);
+    if (what === 'arm' && before.pop < LEAST) days = 0;
+    else if (what === 'arm') world = treat(world, job, lab, TECHNIQUES[Math.max(0, job.tech)].key);
     state = { snapshot: '', lab, before, series: [], notable: [], ms: 0 };
   }
   const { lab, series } = state;
@@ -79,6 +82,10 @@ function run({ what, job, dir, from, to, engine, save }: Task): void {
     series.push(sample);
     if (what === 'arm' && job.test === 'H' && (sample.gen.mean >= job.gens || turnovers(series) >= job.gens * 1.25)) {
       ended = 'generations';
+      break;
+    }
+    if (what === 'arm' && minutes && state.ms + Date.now() - begun > minutes * 60_000) {
+      ended = 'time';
       break;
     }
     if (Date.now() - saved > save * 1000) {

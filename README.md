@@ -60,6 +60,16 @@ The terrain itself is never stored. Both the runner and the viewer rebuild it fr
 
 Once in about 300 births comes a freak: not a small slip but a leap, with one to three features (horns, venom, living light, a sail, wings, fins, size, diet) at values its line has never tried. Most die out; a few found something new. Plagues follow bloodlines and strike the commonest kinds hardest, so no single way of life can take the island over for good, and now and then castaways of an unknown, randomly drawn kind wash ashore.
 
+### Minds, societies and culture
+
+No animal follows a script (`packages/engine/src/mind.ts`). Each has a character of its own (bold, curious, hot-tempered, warm), drawn from its genes and from chance and shifted by what happens to it. At every look around it weighs thirst, hunger, company, courtship, a rival on its ground, the pull of the unknown and more by how much *this* animal cares, and the strongest wins for now. It remembers places it was hurt and places it did well, knows a few others as individuals (friends, rivals, a leader it chose and can leave), fights over food and ground, and sets out on journeys to places it remembers or into the unknown.
+
+Nothing is known at birth. Eight techniques (digging roots, beachcombing, bark stripping, caching, ambush, pack hunting, mobbing, refuges) exist only in the heads that hold them. An animal has to stumble on one; others can copy it by watching, never quite exactly, so ways of doing it drift and improve; and when the last holder dies the knowledge is gone.
+
+`annals.ts` keeps each animal's own life record and a family ledger (the living and five generations of forebears). `observatory.ts` takes readings every ten days and recognises crashes, explosions, invasions, migrations, lost and spreading crafts and shifts in the food web *after* they happen, with causes read off the same numbers; it never makes anything happen. Everything is simulated in full wherever it is: what varies is how often an animal looks around (every other tick in danger, every sixth at rest).
+
+`npx tsx apps/lab/src/run.ts` repeats the emergence experiments (see `apps/lab`); their last results are in `apps/lab/results/validation.json` and on the Observatory page.
+
 ### Upheaval and chance
 
 `packages/engine/src/upheaval.ts` throws the dice every world day for hurricanes, blizzards, heatwaves, floods, dry lightning, plagues, blights, great flowerings, meteorites, earthquakes and the tsunamis they raise. How hard each strikes is heavy-tailed: most are modest, a few are catastrophes, and a large enough impact darkens the sun for months. Locusts, red tides, blood frenzies, lava fissures and great treks of a whole kind strike the same way; plagues can mutate and leap to a new host; strange lights in the sky make freak births twenty times as common. Some of them build: strong earthquakes heave the sea floor up into new coast, and undersea volcanoes raise whole new islands within weeks, on top of the island's ordinary growth. The world itself has moods: `climate.unrest` multiplies all the odds, from long quiets to ages of upheaval, for as long as chance decides. Now and then one animal becomes a legend, and is followed by name until it dies. Every few years the climate also sets out for somewhere new, as far as an ice age or a hothouse age. At the start of every run the runner stirs true random numbers into the world's generator (`stir`), so nothing that follows can be predicted, not even from the saved world.
@@ -100,7 +110,7 @@ Phone / browser  ◄───── HTTPS ──────► │ Pages: 3D ap
 - **`apps/web`** — the Three.js viewer and PWA. It draws persisted state only; it never simulates your world. Creatures move by playing back a recording of the latest cloud run.
 - **`migrations/`** — the D1 schema.
 
-The world clock is tied to real time: 6,000 ticks per real hour, which is **ten world years per real day** (`WORLD_YEARS_PER_REAL_DAY` in `apps/runner/src/github.ts`). Until 22 Dec 2026 it was one year per real day. `clock` in `meta.json` marks where the current pace took over, so earlier dates stand. A run simulates up to "now", so late or skipped runs are made up automatically.
+The world clock is tied to real time: 6,000 ticks per real hour, which is **ten world years per real day** (`WORLD_YEARS_PER_REAL_DAY` in `apps/runner/src/github.ts`, or set `GENESIS_YEARS_PER_DAY`). Until 22 Dec 2026 it was one year per real day. `clock` in `meta.json` marks where the current pace took over, so earlier dates stand. A run simulates up to "now", so late or skipped runs are made up automatically.
 
 No AI service, model or API is used at runtime.
 
