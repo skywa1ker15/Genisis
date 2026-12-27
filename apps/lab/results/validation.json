@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T11:11:53.682Z",
+ "generatedAt": "2026-12-27T13:06:57.013Z",
  "engine": "GENESIS engine 60517ab, save format 7, SHA-256 of its sources 0f68023bffd5119a",
  "tests": [
   {
@@ -268,6 +268,81 @@
     {
      "label": "Found again alone / taught, after the holders were gone",
      "value": "seed 1: 1 / 0; seed 2: 3 / 88; seed 4: 0 / 0; seed 5: 1 / 8"
+    }
+   ]
+  },
+  {
+   "id": "G2",
+   "title": "Losing those who know, on the real island",
+   "question": "When every animal that knows a widespread technique dies, does the knowledge die with them?",
+   "method": "Added after test G, whose small worlds mostly had too little knowledge to judge; G stands as it was. This one starts from a copy of the live island run on for about 130 days, where one technique is widespread. One arm loses every animal that knows the commonest technique; the control loses the same number of animals taken at random. Both then live on for 40 days with all chance left in; each seed is a different run of chance from the same starting world. The criterion was set before the first run: supported if, in every seed, nobody knows it right after the removal and on the last day the share who know it is less than a tenth of the control's; not supported if it is more than half of the control's in every seed; otherwise mixed.",
+   "outcome": "supported",
+   "findings": [
+    "Held: right after the removal nobody in the first arm knows the technique (2 of 2 seeds).",
+    "Held: on day 40 the share who know it is below a tenth of the control's (2 of 2 seeds).",
+    "Share knowing it on day 40, holders removed against as many removed at random: seed 1: 0.8% against 36.8%; seed 2: 0.9% against 35.4%.",
+    "It was not lost for good. After the removal it was found again alone and then taught: seed 1: found 3 times, taught 542 times, first seen again in the reading of day 20; seed 2: found 8 times, taught 563 times, first seen again in the reading of day 5.",
+    "Animals alive on day 40, holders removed against as many removed at random: seed 1: 55,133 against 64,977; seed 2: 52,594 against 66,230. The arms may differ for other reasons too: those who know a technique are not a random draw of kinds and places."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "2 seeds × 2 arms, copy of the live island, 40 days of experiment"
+    },
+    {
+     "label": "Technique",
+     "value": "Root digging"
+    },
+    {
+     "label": "Animals removed in each arm",
+     "value": "29,243"
+    },
+    {
+     "label": "Animals left right after",
+     "value": "29,496"
+    }
+   ]
+  },
+  {
+   "id": "H",
+   "title": "A thousand generations",
+   "question": "Over at least 1,000 generations on a small island, does life last, does it stay varied, and do kinds go on arising and dying out?",
+   "method": "Small islands left alone with all upheavals until the mean generation number of the living reaches 1,000. An animal’s generation is its mother’s plus one; founders and castaways count as 0, so arrivals from the sea pull the mean down and it is never an overcount. The mean of the native lines alone is reported beside it, and so is how many times life there has turned over: time passed divided by the mothers’ mean age at the births of that time, which does not start again when castaways replace a line. A run also stops at 1.25 times the target in turnovers, because then newcomers have kept the mean from getting there. A crash is a fall of the population to half or less of what it was within the year before; a run stops if the years allowed run out first. A check counts when it holds in at least two thirds of the seeds; the outcome is “supported” when all do, “not supported” when none does, “mixed” in between.",
+   "outcome": "mixed",
+   "findings": [
+    "Did not hold: the mean generation number of the living reaches 1,000 (or the target given on the command line) (0 of 3 seeds).",
+    "Did not hold: the island is never without animals (0 of 3 seeds).",
+    "Held: at least two kinds with ten or more animals are alive at the end (3 of 3 seeds).",
+    "Held: new kinds (other than castaways) arise in the last quarter of the run (3 of 3 seeds).",
+    "Held: kinds die out in the last quarter of the run (3 of 3 seeds).",
+    "Generations reached (mean of the living): seed 1: 73 after 339 years (native lines alone 0, longest line 90); stopped when the real time allowed for the run was up; seed 2: 96 after 434 years (native lines alone 0, longest line 111); stopped when the real time allowed for the run was up; seed 3: 48 after 358 years (native lines alone 0, longest line 67); stopped when the real time allowed for the run was up.",
+    "Turnovers of life there (time passed over the mothers’ mean age at birth): seed 1: 561, one every 60 days; seed 2: 716, one every 61 days; seed 3: 571, one every 63 days.",
+    "Readings with no animal alive: seed 1: 1 of 677; seed 2: 9 of 868; seed 3: 12 of 715.",
+    "Kinds that arose on the island, came from the sea, and died out (a kind that evolved whole into another is not counted as lost): seed 1: 754, 323 and 917; seed 2: 10,049, 474 and 10,319; seed 3: 2,239, 375 and 2,470.",
+    "Crashes to half or less within a year: seed 1: 90; seed 2: 110; seed 3: 89. Population, lowest and highest: seed 1: 0 and 3,416; seed 2: 0 and 3,295; seed 3: 0 and 2,927.",
+    "Diversity (Shannon index of kinds), mean of each quarter: seed 1: 1.36, 1.54, 1.53, 1.82; seed 2: 1.59, 1.43, 1.73, 1.74; seed 3: 1.65, 1.07, 1.38, 1.61.",
+    "Founding lines still alive at the end: seed 1: 0 of 5; seed 2: 0 of 5; seed 3: 0 of 5."
+   ],
+   "measures": [
+    {
+     "label": "Worlds",
+     "value": "3 seeds × 1 arm, 128-cell map, 0 years before, 338.5 years of experiment"
+    },
+    {
+     "label": "Animals at the start",
+     "value": "seed 1: 191; seed 2: 184; seed 3: 202"
+    },
+    {
+     "label": "Kinds with ten animals or more at the end",
+     "value": "seed 1: 11; seed 2: 11; seed 3: 13"
+    },
+    {
+     "label": "Largest share of animals knowing one technique, at the end",
+     "value": "seed 1: 44.5%; seed 2: 44.2%; seed 3: 67.6%"
+    },
+    {
+     "label": "Speed",
+     "value": "seed 1: 706 ticks per second; seed 2: 905 ticks per second; seed 3: 746 ticks per second"
     }
    ]
   }
