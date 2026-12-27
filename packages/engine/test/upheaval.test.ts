@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  GENES, Gene, TICKS_PER_DAY, arrive, climateOffset, createWorld, decodeSnapshot, describeGenome, encodeSnapshot, expandWorld, spellTemp, step, stir, temperatureAt,
-  thermalSpells, upheavalDaily, type Spell, type World, type WorldEvent,
+  GENES, Gene, TICKS_PER_DAY, arrive, climateOffset, createWorld, decodeSnapshot, describeGenome, encodeSnapshot, expandWorld, freakOdds, spellTemp, step, stir, strike, temperatureAt,
+  thermalSpells, upheavalDaily, upthrust, type Spell, type World, type WorldEvent,
 } from '../src/index.ts';
 
 const spell = (w: World, kind: Spell['kind'], over: Partial<Spell> = {}): Spell => {
@@ -36,7 +36,7 @@ describe('upheavals', () => {
       }
       return seen;
     });
-    for (const kind of ['hurricane', 'blizzard', 'heatwave', 'deluge', 'thunder', 'blight', 'bloom', 'meteor', 'earthquake', 'climate_shift', 'strangers']) expect(futures[0], kind).toContain(kind);
+    for (const kind of ['hurricane', 'blizzard', 'heatwave', 'deluge', 'thunder', 'blight', 'bloom', 'meteor', 'earthquake', 'climate_shift', 'strangers', 'swarm', 'redtide', 'radiance', 'frenzy', 'exodus', 'fissure', 'unrest', 'legend', 'new_land']) expect(futures[0], kind).toContain(kind);
     expect(futures[0].slice(0, 30)).not.toEqual(futures[1].slice(0, 30));
   }, 60_000);
 
@@ -52,6 +52,49 @@ describe('upheavals', () => {
     w.climate.offset = -5;
     spell(w, 'winter');
     expect(climateOffset(w)).toBeCloseTo(-16, 0);
+  });
+
+  it('follows one legendary animal until it dies, then lets another take its place', () => {
+    const w = world();
+    let made: WorldEvent | undefined;
+    for (let d = 0; d < 2000 && !made; d++) {
+      w.events = [];
+      w.spells = [];
+      upheavalDaily(w);
+      made = w.events.find((e) => e.type === 'legend');
+    }
+    const star = w.legend!;
+    expect(made!.title).toContain(star.name);
+    expect(w.life.id[star.slot]).toBe(star.id);
+    expect(decodeSnapshot(encodeSnapshot(w)).legend).toEqual(star);
+    strike(w, star.slot, 3);
+    w.events = [];
+    upheavalDaily(w);
+    expect(w.events.find((e) => e.type === 'legend')!.title).toContain(`${star.name} of the`);
+    expect(w.legend).toBeNull();
+  }, 60_000);
+
+  it('disasters can build land: a heaved coast and a new volcanic island are standing within weeks', () => {
+    for (const how of ['heave', 'seamount'] as const) {
+      const w = world();
+      const land = w.stat.land.length;
+      const at = w.stat.shallow[200];
+      let up = null;
+      for (let k = 0; k < 20 && !up; k++) up = upthrust(w, how, 1, at % w.size, Math.floor(at / w.size));
+      expect(up, how).not.toBeNull();
+      step(w, TICKS_PER_DAY * 25);
+      expect(up!.form.grown).toBe(1);
+      expect(w.stat.land.length, how).toBeGreaterThan(land + up!.gain * 0.4);
+    }
+  }, 60_000);
+
+  it('strange light multiplies freak births, and only while it lasts', () => {
+    const w = world();
+    expect(freakOdds(w)).toBe(1);
+    const s = spell(w, 'radiance');
+    expect(freakOdds(w)).toBeGreaterThan(15);
+    w.tick = s.endTick;
+    expect(freakOdds(w)).toBe(1);
   });
 
   it('a plague kills by kinship: its host kind suffers, distant kinds do not', () => {

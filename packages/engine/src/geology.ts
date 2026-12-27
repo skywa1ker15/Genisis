@@ -222,6 +222,42 @@ function begin(world: World, geo: Geology, map: ReliefMap): number {
   return gain;
 }
 
+/**
+ * Sudden land: an upheaval raises the sea floor within days instead of years, on top of the island's
+ * ordinary growth. `seamount` finds open sea for a new volcanic island; `heave` lifts the coast nearest to
+ * (x, y). Returns the landform and the land it will add, or null where nothing can rise.
+ */
+export function upthrust(world: World, how: 'seamount' | 'heave', power: number, x = 0, y = 0): { form: Landform; gain: number } | null {
+  const { geo, size, rng, tick } = world;
+  if (!geo) return null;
+  const L = lengthScale(geo);
+  const map = reliefMap(world.seed, size, geo, true);
+  let f: Landform | null = null;
+  if (how === 'seamount') {
+    f = findIslet(geo, map, rng, tick);
+    if (f) {
+      f.r = +((34 + 62 * power) * L).toFixed(1);
+      f.amp = +(0.75 + 0.35 * rng.next()).toFixed(3);
+    }
+  } else {
+    const r = (55 + 105 * power) * L;
+    for (let k = 0; k < 60 && !f; k++) {
+      const a = rng.next() * Math.PI * 2;
+      const d = rng.next() * (40 + 6 * k) * L;
+      const [px, py] = [x + Math.cos(a) * d, y + Math.sin(a) * d];
+      if (px < 0 || py < 0 || px >= size || py >= size) continue;
+      const share = landShare(map, px, py, r);
+      if (share > 0.08 && share < 0.65) f = newForm(geo, tick, 'uplift', px, py, r, 0.24 + 0.16 * power, 0);
+    }
+  }
+  if (!f) return null;
+  f.rate = +(0.06 + 0.14 * rng.next()).toFixed(4); // up within one to three weeks
+  const gain = gainOf(map, f);
+  if (gain < 150 * areaScale(geo)) return null;
+  geo.forms.push(f);
+  return { form: f, gain };
+}
+
 /** Lava that runs far enough builds new ground where it meets the sea. Returns whether it did. */
 export function lavaToSea(world: World, reach: number): boolean {
   const { geo, stat, size, rng } = world;
@@ -672,7 +708,7 @@ function relocate(world: World, size: number, ox: number): Uint8Array {
     s.x += ox;
     s.y += oy;
   }
-  for (const s of [...world.spells, ...world.scars]) {
+  for (const s of [...world.spells, ...world.scars, ...(world.legend ? [world.legend] : [])]) {
     s.x += ox;
     s.y += oy;
   }

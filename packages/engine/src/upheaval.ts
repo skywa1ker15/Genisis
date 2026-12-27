@@ -11,11 +11,12 @@ import { DAYS_PER_YEAR, TICKS_PER_DAY, worldDate, type Rng } from './core.ts';
 import { SEA_LEVEL, Water } from './worldgen.ts';
 import { regionName } from './describe.ts';
 import { seasonalOffset } from './environment.ts';
+import { upthrust } from './geology.ts';
 import { arrive, strike } from './life.ts';
-import { CAN_FLY, Death, GENES, Gene, geneticDistance, inventName } from './organisms.ts';
+import { Act, CAN_FLY, Death, GENES, Gene, geneticDistance, inventName } from './organisms.ts';
 import type { World } from './world.ts';
 
-export type SpellKind = 'hurricane' | 'blizzard' | 'heatwave' | 'deluge' | 'thunder' | 'plague' | 'blight' | 'bloom' | 'winter';
+export type SpellKind = 'hurricane' | 'blizzard' | 'heatwave' | 'deluge' | 'thunder' | 'plague' | 'blight' | 'bloom' | 'winter' | 'swarm' | 'redtide' | 'radiance' | 'frenzy' | 'exodus';
 export interface Spell {
   id: number;
   kind: SpellKind;
@@ -37,7 +38,22 @@ export interface Spell {
   host?: number[];
   species?: number;
 }
+/** One animal that has made a name for itself. */
+export interface Legend {
+  id: number;
+  slot: number;
+  species: number;
+  name: string;
+  deed: string;
+  sinceTick: number;
+  /** Where it was last seen. */
+  x: number;
+  y: number;
+}
 export interface Climate {
+  /** How restless the world is: every upheaval's odds are multiplied by this, until `moodTick`. */
+  unrest?: number;
+  moodTick?: number;
   /** °C now, where it is heading, and when it next turns. */
   offset: number;
   target: number;
@@ -53,7 +69,7 @@ export interface Scar {
 export const newClimate = (): Climate => ({ offset: 0, target: 0, turnTick: 0 });
 
 /** Strikes per world year on an island of the founding size; places twice as large see more. */
-const RATES = { hurricane: 1.1, blizzard: 1.3, heatwave: 1, deluge: 0.8, thunder: 0.9, plague: 0.55, blight: 0.35, bloom: 0.5, meteor: 0.4, quake: 0.45, strangers: 0.9 } as const;
+const RATES = { hurricane: 1.1, blizzard: 1.3, heatwave: 1, deluge: 0.8, thunder: 0.9, plague: 0.55, blight: 0.35, bloom: 0.5, meteor: 0.4, quake: 0.45, strangers: 0.9, swarm: 0.6, redtide: 0.6, radiance: 0.35, frenzy: 0.45, exodus: 1, legend: 2.5, fissure: 0.2, seamount: 0.3 } as const;
 const SCARS_KEPT = 40;
 
 /** Warmth everywhere against the founding climate: the long swing, and any impact winter. */
@@ -172,6 +188,31 @@ export function upheavalHourly(world: World): void {
       disc(world, s.x, s.y, s.r, (i, d2) => {
         if (stat.water[i] === Water.Land && rng.next() < 0.5 * f * (1 - d2)) moisture[i] = Math.max(stat.waterProx[i] >> 1, moisture[i] - 2);
       });
+    } else if (s.kind === 'swarm') {
+      disc(world, s.x, s.y, s.r, (i, d2) => {
+        if (stat.water[i] === Water.Land && vegetation[i] > 12 && rng.next() < 0.35 * (1 - d2)) vegetation[i] -= Math.ceil(vegetation[i] * 0.035 * f);
+      });
+    } else if (s.kind === 'redtide') {
+      s.killed += toll(world, Death.Disease, (k) => {
+        const i = (L.y[k] | 0) * world.size + (L.x[k] | 0);
+        return stat.water[i] === Water.Ocean && L.lift[k] < CAN_FLY && near(world, k, s.x, s.y, s.r) < 1 ? 0.006 * f : 0;
+      });
+    } else if (s.kind === 'frenzy') {
+      // They turn on whoever is beside them: the denser the crowd, the worse it goes, and the big come off best.
+      s.killed += toll(world, Death.Predation, (k) => (near(world, k, s.x, s.y, s.r) < 1 ? (0.0035 * f * (0.4 + L.genome[k * GENES + Gene.Social] / 255)) / Math.sqrt(L.mass[k]) : 0));
+    } else if (s.kind === 'exodus') {
+      // Everyone of the kind who is free to walk walks, after a goal that keeps moving on.
+      for (let k = 0; k < L.count; k++) {
+        if (L.id[k] === 0 || L.species[k] !== s.species || near(world, k, s.x, s.y, s.r * 1.6) > 1) continue;
+        const act = L.act[k];
+        if (act !== Act.Idle && act !== Act.Wander && act !== Act.Rest) continue;
+        const x = s.x + s.vx * 24 + rng.range(-12, 12);
+        const y = s.y + s.vy * 24 + rng.range(-12, 12);
+        const d = Math.hypot(x - L.x[k], y - L.y[k]) || 1;
+        L.act[k] = Act.Wander;
+        L.tx[k] = L.x[k] + ((x - L.x[k]) / d) * Math.min(d, 14);
+        L.ty[k] = L.y[k] + ((y - L.y[k]) / d) * Math.min(d, 14);
+      }
     } else if (s.kind === 'bloom' && world.tick % 24 === 0) {
       disc(world, s.x, s.y, s.r, (i, d2) => {
         if (stat.water[i] === Water.Land && vegetation[i] > 2 && rng.next() < 0.5 * f * (1 - d2)) vegetation[i] = Math.min(235, vegetation[i] + 4);
@@ -186,6 +227,8 @@ export function upheavalDaily(world: World): void {
   if (!world.lifeSeeded) return;
   const { rng, stat, size, life: L, vegetation } = world;
   swing(world);
+  unrest(world);
+  legend(world);
   for (const s of world.spells) {
     const f = fade(world, s) * s.power;
     if (s.kind === 'plague') {
@@ -193,6 +236,21 @@ export function upheavalDaily(world: World): void {
       const pops = new Map<number, number>();
       for (let k = 0; k < L.count; k++) if (L.id[k]) pops.set(L.species[k], (pops.get(L.species[k]) ?? 0) + 1);
       const reach = 9 + 7 * s.power;
+      if (rng.next() < 0.012) {
+        // Now and then it changes, and finds itself a new kind of victim.
+        let k = rng.int(L.count);
+        while (L.id[k] === 0) k = (k + 1) % L.count;
+        if (L.species[k] !== s.species) {
+          const from = world.species.find((sp) => sp.id === s.species)?.name;
+          s.species = L.species[k];
+          s.host = Array.from(L.genome.subarray(k * GENES, k * GENES + GENES));
+          s.power = Math.min(1, s.power + 0.15 * rng.next());
+          s.endTick += Math.round(rng.range(8, 25) * TICKS_PER_DAY);
+          s.x = L.x[k];
+          s.y = L.y[k];
+          world.events.push({ tick: world.tick, type: 'plague', significance: 5, title: `The ${s.name} plague mutates and leaps from the ${from ?? 'last kind'} to the ${world.species.find((sp) => sp.id === s.species)?.name}`, detail: { spell: s.id, name: s.name, species: s.species }, refKind: 'species', refId: s.species, x: clampCell(world, s.x), y: clampCell(world, s.y) });
+        }
+      }
       s.killed += toll(world, Death.Disease, (k) => {
         const crowd = Math.min(1, (pops.get(L.species[k])! / Math.max(1, L.alive)) * 6);
         if (crowd < 0.02) return 0;
@@ -209,11 +267,13 @@ export function upheavalDaily(world: World): void {
   }
   for (let k = world.spells.length - 1; k >= 0; k--) {
     if (world.tick < world.spells[k].endTick) continue;
-    passed(world, world.spells[k]);
+    const s = world.spells[k];
+    passed(world, s);
+    if (s.kind === 'hurricane' && rng.next() < 0.3) strangers(world); // what the wind and waves carried in
     world.spells.splice(k, 1);
   }
 
-  const scale = Math.max(0.6, Math.sqrt(stat.land.length / 370_000));
+  const scale = Math.max(0.6, Math.sqrt(stat.land.length / 370_000)) * (world.climate.unrest ?? 1);
   const roll = (perYear: number) => rng.next() < (perYear * scale) / DAYS_PER_YEAR;
   const season = seasonalOffset(worldDate(world.tick).yearPhase);
   const warm = world.climate.offset;
@@ -249,14 +309,32 @@ export function upheavalDaily(world: World): void {
   if (season > 0 && roll(RATES.bloom * 2)) begin('bloom', land(), rng.range(120, 280), days(15, 35), (s) => `${s.power > 0.6 ? 'A great flowering spreads' : 'Flowers burst'} across the ${place(world, s.x, s.y)}`);
   if (L.alive > 2000 && roll(RATES.plague * Math.min(2, L.alive / 20_000))) {
     // The first to fall sick is any animal at all, so the commonest kinds are the likeliest hosts.
-    let k = rng.int(L.count);
-    while (L.id[k] === 0) k = (k + 1) % L.count;
+    const k = someone(world);
     const kind = world.species.find((sp) => sp.id === L.species[k]);
     begin('plague', (L.y[k] | 0) * size + (L.x[k] | 0), 200, days(20, 60), (s) => `${s.name} ${grade(s, 'fever', 'plague', 'death')} breaks out among the ${kind?.name ?? 'animals'}`, { host: Array.from(L.genome.subarray(k * GENES, k * GENES + GENES)), species: L.species[k] });
     const e = world.events[world.events.length - 1];
     e.refKind = 'species';
     e.refId = L.species[k];
   }
+  if (season > 0 && roll(RATES.swarm * (world.drought.active || world.spells.some((s) => s.kind === 'heatwave') ? 6 : 1.6))) begin('swarm', land(), rng.range(50, 130), days(7, 25), (s) => `${grade(s, 'A swarm of locusts settles on', 'Locusts darken the sky over', 'A plague of locusts devours')} the ${place(world, s.x, s.y)}`, { vx: rng.range(-0.9, 0.9), vy: rng.range(-0.9, 0.9) });
+  if (stat.shallow.length > 500 && season > -4 && roll(RATES.redtide)) begin('redtide', stat.shallow[rng.int(stat.shallow.length)], rng.range(110, 260), days(8, 26), (s) => `${grade(s, 'A red tide drifts into', 'A red tide poisons', 'A deadly red tide chokes')} the ${place(world, s.x, s.y)}`, { vx: rng.range(-0.2, 0.2), vy: rng.range(-0.2, 0.2) });
+  if (roll(RATES.radiance)) begin('radiance', land(), size, days(5, 30), (s) => (s.power > 0.6 ? 'A star explodes nearby: strange light floods the world, and nothing born under it will be ordinary' : 'Strange lights fill the sky, and strange young are being born'));
+  if (L.alive > 1000 && roll(RATES.frenzy)) {
+    const k = someone(world);
+    begin('frenzy', (L.y[k] | 0) * size + (L.x[k] | 0), rng.range(50, 130), days(3, 12), (s) => `${grade(s, 'Animals turn on each other in', 'A killing madness grips', 'Blood frenzy sweeps')} the ${place(world, s.x, s.y)}`);
+  }
+  if (L.alive > 1000 && roll(RATES.exodus)) {
+    const k = someone(world);
+    const kind = world.species.find((sp) => sp.id === L.species[k]);
+    const a = rng.next() * Math.PI * 2;
+    // Towards land, not out to sea.
+    const to = land();
+    const d = Math.hypot((to % size) - L.x[k], Math.floor(to / size) - L.y[k]) || 1;
+    const v = rng.range(0.5, 1.1);
+    if (d > 120 * base) begin('exodus', (L.y[k] | 0) * size + (L.x[k] | 0), rng.range(90, 170), Math.round((d / v) * 6), (s) => `The ${kind?.name ?? 'herds'} are on the move: a great trek sets out from the ${place(world, s.x, s.y)} for the ${place(world, to % size, Math.floor(to / size))}`, { vx: (((to % size) - L.x[k]) / d) * v + Math.cos(a) * 0.05, vy: ((Math.floor(to / size) - L.y[k]) / d) * v, species: L.species[k] });
+  }
+  if (roll(RATES.fissure)) fissure(world, base);
+  if (roll(RATES.seamount)) seamount(world);
   if (roll(RATES.meteor)) meteor(world, base);
   if (roll(RATES.quake)) quake(world, base);
   if (roll(RATES.strangers)) strangers(world);
@@ -265,9 +343,110 @@ export function upheavalDaily(world: World): void {
 function passed(world: World, s: Spell): void {
   const over: Record<SpellKind, string> = {
     hurricane: `Hurricane ${s.name} blows itself out`, blizzard: `The blizzard over the ${place(world, s.x, s.y)} ends`, heatwave: `The heatwave on the ${place(world, s.x, s.y)} breaks`,
-    deluge: 'The floods go down', thunder: 'The lightning passes', plague: `The ${s.name} plague burns out`, blight: 'The blight dies back', bloom: 'The great flowering is over', winter: 'The ash clears and the sun returns',
+    deluge: 'The floods go down', thunder: 'The lightning passes', plague: `The ${s.name} plague burns out`, blight: 'The blight dies back', bloom: 'The great flowering is over', swarm: 'The locusts are gone', redtide: 'The red tide clears', radiance: 'The strange light fades', frenzy: 'The madness passes', exodus: `The great trek ends in the ${place(world, s.x, s.y)}`, winter: 'The ash clears and the sun returns',
   };
   world.events.push({ tick: world.tick, type: s.kind === 'winter' ? 'meteor' : s.kind, significance: s.killed >= 3000 ? 5 : s.killed >= 400 ? 4 : 2, title: `${over[s.kind]}${s.killed ? `: ${some(s.killed)} dead` : ''}`, detail: { spell: s.id, name: s.name, killed: s.killed, over: true }, x: clampCell(world, s.x), y: clampCell(world, s.y) });
+}
+
+/** Any living animal, each as likely as the next. */
+function someone(world: World): number {
+  const L = world.life;
+  let k = world.rng.int(L.count);
+  while (L.id[k] === 0) k = (k + 1) % L.count;
+  return k;
+}
+
+/** The world has moods: long quiets and ages when everything happens at once. Nobody knows how long one lasts. */
+function unrest(world: World): void {
+  const c = world.climate;
+  const { rng } = world;
+  if (world.tick < (c.moodTick ?? 0)) return;
+  const was = c.unrest ?? 1;
+  c.unrest = +Math.exp(rng.range(-1.1, 1.35)).toFixed(2); // a third as much as usual, up to nearly four times
+  c.moodTick = world.tick + Math.round(rng.range(0.3, 1) ** 2 * 4 * DAYS_PER_YEAR) * TICKS_PER_DAY;
+  const word = c.unrest > 2.4 ? ['An age of upheaval begins', 5] : c.unrest > 1.5 && was < 1.5 ? ['The world grows restless', 4] : c.unrest < 0.55 && was >= 0.55 ? ['A long quiet settles over the world', 4] : null;
+  if (word) world.events.push({ tick: world.tick, type: 'unrest', significance: word[1] as number, title: word[0] as string, detail: { unrest: c.unrest } });
+}
+
+/** Somewhere, one animal stands out. The world follows it until it dies. */
+function legend(world: World): void {
+  const { rng, life: L } = world;
+  const now = world.legend;
+  if (now) {
+    if (L.id[now.slot] === now.id) {
+      now.x = Math.round(L.x[now.slot]);
+      now.y = Math.round(L.y[now.slot]);
+      return;
+    }
+    const days = Math.max(1, Math.round((world.tick - now.sinceTick) / TICKS_PER_DAY));
+    const kind = world.species.find((sp) => sp.id === now.species)?.name;
+    world.events.push({ tick: world.tick, type: 'legend', significance: 4, title: `${now.name} of the ${kind} is dead, ${days} day${days === 1 ? '' : 's'} after its name was made`, detail: { name: now.name, deed: now.deed, days, over: true }, refKind: 'species', refId: now.species, x: clampCell(world, now.x), y: clampCell(world, now.y) });
+    world.legend = null;
+    return;
+  }
+  if (L.alive < 300 || rng.next() > RATES.legend / DAYS_PER_YEAR) return;
+  const u = (s: number, g: number) => L.genome[s * GENES + g] / 255;
+  const feats: [string, (s: number) => number][] = [
+    ['the oldest animal alive', (s) => L.age[s]],
+    ['the most skilled hunter alive', (s) => (L.meatEff[s] > 0.42 ? L.hunt[s] : 0)],
+    ['the largest animal alive', (s) => (L.age[s] > L.maturity[s] ? L.mass[s] : 0)],
+    ['the fastest animal alive', (s) => (L.age[s] > L.maturity[s] ? L.speed[s] : 0)],
+    ['survivor of more attacks than any other', (s) => L.wary[s]],
+    ['the brightest light on the island', (s) => (u(s, Gene.Glow) > 0.4 ? u(s, Gene.Glow) : 0)],
+    ['the most venomous creature alive', (s) => (u(s, Gene.Venom) > 0.4 ? u(s, Gene.Venom) : 0)],
+    ['bearer of the greatest horns alive', (s) => (u(s, Gene.Horn) > 0.4 ? u(s, Gene.Horn) : 0)],
+    ['the strongest flyer alive', (s) => (L.lift[s] >= CAN_FLY ? L.lift[s] : 0)],
+  ];
+  const [deed, score] = feats[rng.int(feats.length)];
+  let best = -1;
+  let most = 0;
+  for (let s = 0; s < L.count; s++) {
+    if (L.id[s] === 0) continue;
+    const v = score(s);
+    if (v > most) most = v, best = s;
+  }
+  if (best < 0) return;
+  const name = inventName(() => rng.next());
+  const kind = world.species.find((sp) => sp.id === L.species[best])?.name;
+  world.legend = { id: L.id[best], slot: best, species: L.species[best], name, deed, sinceTick: world.tick, x: Math.round(L.x[best]), y: Math.round(L.y[best]) };
+  world.events.push({ tick: world.tick, type: 'legend', significance: 4, title: `A legend is made: ${name} of the ${kind}, ${deed}`, detail: { name, deed, organism: L.id[best] }, refKind: 'species', refId: L.species[best], x: world.legend.x, y: world.legend.y });
+}
+
+/** How many times likelier than usual a freak birth is just now. */
+export function freakOdds(world: World): number {
+  let k = 1;
+  for (const s of world.spells) if (s.kind === 'radiance') k += 20 * s.power * fade(world, s);
+  return k;
+}
+
+/** The ground splits open far from the mountain, and fire comes out. */
+function fissure(world: World, base: number): void {
+  const { rng, size, stat, vegetation, soil } = world;
+  const from = stat.land[rng.int(stat.land.length)];
+  const a = rng.next() * Math.PI * 2;
+  const length = Math.round(rng.range(40, 150) * base);
+  const cells = new Set<number>();
+  let x = from % size;
+  let y = Math.floor(from / size);
+  for (let k = 0, bend = a; k < length; k++) {
+    bend += rng.range(-0.25, 0.25);
+    x += Math.cos(bend);
+    y += Math.sin(bend);
+    for (let oy = -3; oy <= 3; oy++) for (let ox = -3; ox <= 3; ox++) {
+      const i = Math.round(y + oy) * size + Math.round(x + ox);
+      if (x > 4 && y > 4 && x < size - 4 && y < size - 4 && stat.water[i] === Water.Land) cells.add(i);
+    }
+  }
+  const L = world.life;
+  const killed = toll(world, Death.Fire, (s) => (cells.has((L.y[s] | 0) * size + (L.x[s] | 0)) ? 0.9 : 0));
+  for (const i of cells) {
+    if (rng.next() < 0.15) ignite(world, i);
+    else if (!world.burnFlag[i]) vegetation[i] = 0;
+    soil[i] = Math.min(255, soil[i] + 40);
+  }
+  const mid = [((from % size) + x) / 2, (Math.floor(from / size) + y) / 2];
+  scar(world, 'rift', mid[0], mid[1], length / 2);
+  world.events.push({ tick: world.tick, type: 'fissure', significance: 5, title: `The earth splits open in the ${place(world, mid[0], mid[1])} and lava pours out${killed ? `, killing ${some(killed)}` : ''}`, detail: { length, killed }, x: clampCell(world, mid[0]), y: clampCell(world, mid[1]) });
 }
 
 /** The long swing of the climate: every few years it sets out for somewhere new. */
@@ -350,6 +529,22 @@ function quake(world: World, base: number): void {
   if (!offshore) scar(world, 'rift', x, y, r * 0.35);
   world.events.push({ tick: world.tick, type: 'earthquake', significance: power > 0.75 ? 5 : power > 0.4 ? 4 : 3, title: `${power > 0.75 ? 'A violent earthquake' : power > 0.4 ? 'A strong earthquake' : 'An earthquake'} shakes the ${place(world, x, y)}${killed ? `, killing ${some(killed)}` : ''}`, detail: { power: +power.toFixed(2), killed, offshore }, x, y });
   if (offshore && power > 0.3) wave(world, x, y, power, base);
+  // A strong enough shock heaves the sea floor along the nearest coast out of the water.
+  if (power > 0.4 && rng.next() < (offshore ? 0.8 : 0.35)) {
+    const up = upthrust(world, 'heave', power, x, y);
+    if (up) world.events.push({ tick: world.tick, type: 'new_land', significance: up.gain > 6000 ? 5 : 4, title: `The earthquake heaves the sea floor up off the ${place(world, up.form.x, up.form.y)}: about ${up.gain.toLocaleString('en')} cells of new land are rising`, detail: { gain: up.gain, cause: 'earthquake' }, x: clampCell(world, up.form.x), y: clampCell(world, up.form.y) });
+  }
+}
+
+/** Fire under the sea: a new volcanic island climbs out of open water in a matter of weeks. */
+function seamount(world: World): void {
+  const power = severity(world.rng);
+  const up = upthrust(world, 'seamount', power);
+  if (!up) return;
+  const { x, y, r, name } = up.form;
+  const killed = toll(world, Death.Fire, (s) => (near(world, s, x, y, r) < 1 ? 0.7 : 0));
+  world.volcano.pressure = Math.max(0, world.volcano.pressure - 30); // the fire has found another way out
+  world.events.push({ tick: world.tick, type: 'new_land', significance: 5, title: `An undersea volcano erupts: ${name} is rising from the ${place(world, x, y)}${killed ? `, and ${some(killed)} are boiled alive` : ''}`, detail: { gain: up.gain, cause: 'volcano', name, killed }, x: clampCell(world, x), y: clampCell(world, y) });
 }
 
 /** A great wave: it runs in over whatever low ground faces it. */

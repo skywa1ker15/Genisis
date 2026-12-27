@@ -324,6 +324,11 @@ const SPELLS: Record<Spell['kind'], { name: (s: Spell) => string; fact: string; 
   plague: { name: (s) => `${s.name} plague`, fact: 'Kills one kind and its close relatives. The mist marks where it began.', local: true },
   blight: { name: () => 'Blight', fact: 'Plants here wither a little more each day.', local: true },
   bloom: { name: () => 'Great bloom', fact: 'Plants grow fast here and the soil is getting richer.', local: true },
+  swarm: { name: () => 'Locusts', fact: 'They strip the plants wherever they settle, then move on.', local: true },
+  redtide: { name: () => 'Red tide', fact: 'Poisonous water: anything swimming here may die.', local: true },
+  radiance: { name: () => 'Strange lights', fact: 'Freak births are many times more common everywhere while they last.', local: false },
+  frenzy: { name: () => 'Blood frenzy', fact: 'Animals here are attacking whoever stands beside them.', local: true },
+  exodus: { name: () => 'Great trek', fact: 'A whole kind is walking to new country.', local: true },
   winter: { name: () => 'Impact winter', fact: 'Dust dims the sun everywhere: colder, and plants are dying back.', local: false },
 };
 
@@ -344,6 +349,13 @@ function happenings(w: World, tick: number): Happening[] {
       reach: kind.local ? s.r : crater?.r,
     });
   }
+  const star = w.legend;
+  if (star) {
+    const kind = w.species.find((sp) => sp.id === star.species)?.name;
+    out.push({ key: `l${star.id}`, icon: EVENT_ICONS.legend, name: star.name, fact: `${star.name} of the ${kind}: named as ${star.deed}. Followed until it dies.`, at: () => star, reach: 14 });
+  }
+  const mood = w.climate.unrest ?? 1;
+  if (mood > 1.5) out.push({ key: 'mood', icon: EVENT_ICONS.unrest, name: mood > 2.4 ? 'Age of upheaval' : 'Restless times', fact: `Upheavals of every kind are about ${mood.toFixed(1)} times as likely as usual. Nobody knows how long it lasts.` });
   const c = w.climate.offset;
   if (Math.abs(c) >= 1.5) {
     const cold = c < 0;
@@ -401,7 +413,7 @@ function showInCell(...content: Node[]): void {
 
 // -------------------------------------------------------- while you were away ---
 /** Kinds of event that change the island rather than tally it: these win a place on the card first. */
-const UPHEAVAL = new Set(['eruption', 'meteor', 'earthquake', 'tsunami', 'hurricane', 'blizzard', 'heatwave', 'deluge', 'thunder', 'plague', 'blight', 'bloom', 'climate_shift', 'strangers', 'novelty', 'freak', 'wildfire', 'extinction', 'adaptation', 'islet', 'land_bridge']);
+const UPHEAVAL = new Set(['eruption', 'meteor', 'earthquake', 'tsunami', 'hurricane', 'blizzard', 'heatwave', 'deluge', 'thunder', 'plague', 'blight', 'bloom', 'climate_shift', 'strangers', 'novelty', 'freak', 'swarm', 'redtide', 'radiance', 'frenzy', 'exodus', 'legend', 'unrest', 'fissure', 'new_land', 'wildfire', 'extinction', 'adaptation', 'islet', 'land_bridge']);
 const awayWeight = (e: EventRow) => e.significance * 10 + (UPHEAVAL.has(e.type) ? 5 : e.type === 'population_decline' ? 0 : 3);
 
 /** The biggest recorded events since the last visit; on a first visit, since the update before this one. */

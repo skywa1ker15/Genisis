@@ -418,6 +418,14 @@ export class Viewer {
         dim *= 1 - 0.68 * p.k;
         continue;
       }
+      if (s.kind === 'radiance') {
+        // Curtains of light by night, and a violet cast even at noon.
+        tint(0xb9a2e6, 0x4a2f8f, 0.55 * p.k, 0);
+        a.uAurora.value = Math.max(a.uAurora.value, (0.35 + 1.25 * (1 - day)) * p.k);
+        this.hemi.color.lerp(TMP.setHex(0xa98cff), 0.45 * p.k);
+        continue;
+      }
+      if (s.kind === 'exodus') continue;
       const near = THREE.MathUtils.smoothstep(1.15 - Math.hypot(at.x - p.x, at.z - p.z) / s.r, 0, 0.5) * (1 - THREE.MathUtils.smoothstep(this.camera.position.distanceTo(at), s.r * 1.2, s.r * 4.5)) * p.k;
       if (near <= 0) continue;
       if (s.kind === 'blizzard') {
@@ -432,6 +440,8 @@ export class Viewer {
         this.sun.color.lerp(TMP.setHex(0xffe2a6), 0.7 * near);
         dim *= 1 + 0.35 * near;
       } else if (s.kind === 'plague') tint(0x98a56c, 0x55664a, 0.6 * near, 0.9);
+      else if (s.kind === 'swarm') tint(0x9a8c5c, 0x5d5a48, 0.6 * near, 0.8);
+      else if (s.kind === 'frenzy') tint(0xc08a72, 0x6d5560, 0.5 * near, 0.4);
       else if (s.kind === 'blight') tint(0xb7a184, 0x7f8078, 0.45 * near, 0.4);
     }
     this.sun.intensity *= dim;

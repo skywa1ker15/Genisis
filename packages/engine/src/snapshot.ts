@@ -12,7 +12,7 @@ import { generateStaticWorld, type StaticWorld } from './worldgen.ts';
 import { SNAPSHOT_SCHEMA, rebuildDerived, type Fire, type Storm, type World } from './world.ts';
 import { LIFE_FIELDS, Life, type SpeciesInfo } from './organisms.ts';
 import { newCensus, newLifeCache, refreshMaps } from './life.ts';
-import { newClimate, type Climate, type Scar, type Spell } from './upheaval.ts';
+import { newClimate, type Climate, type Legend, type Scar, type Spell } from './upheaval.ts';
 import type { Geology } from './geology.ts';
 import { newVolcano, type VolcanoState } from './volcano.ts';
 
@@ -39,6 +39,7 @@ interface Header {
   spells?: Spell[];
   climate?: Climate;
   scars?: Scar[];
+  legend?: Legend | null;
   sections: { name: string; bytes: number }[];
 }
 
@@ -92,6 +93,7 @@ export function encodeSnapshot(world: World): Uint8Array {
     spells: world.spells,
     climate: world.climate,
     scars: world.scars,
+    legend: world.legend ?? null,
     sections: sections.map(([name, b]) => ({ name, bytes: b.byteLength })),
   };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -167,6 +169,7 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     spells: header.spells ?? [],
     climate: header.climate ?? newClimate(),
     scars: header.scars ?? [],
+    legend: header.legend ?? null,
     nextId: header.nextId,
     heightDelta: new Map(),
     events: [],

@@ -8,7 +8,7 @@ import { SEA_LEVEL, SHALLOW_DEPTH, Water, generateStaticWorld, type StaticWorld 
 import { dailyStep, envStep } from './environment.ts';
 import { Life, type SpeciesInfo } from './organisms.ts';
 import { lifeDaily, lifeStep, newCensus, newLifeCache, seedLife, type Census, type LifeCache } from './life.ts';
-import { newClimate, upheavalDaily, upheavalHourly, type Climate, type Scar, type Spell } from './upheaval.ts';
+import { newClimate, upheavalDaily, upheavalHourly, type Climate, type Legend, type Scar, type Spell } from './upheaval.ts';
 import { geologyDaily, type Geology } from './geology.ts';
 import { newVolcano, volcanoDaily, type VolcanoState } from './volcano.ts';
 
@@ -78,6 +78,8 @@ export interface World {
   climate: Climate;
   /** Marks left on the land by impacts and quakes, newest last. */
   scars: Scar[];
+  /** The one animal everybody is talking about, if there is one. */
+  legend?: Legend | null;
   /** How the island has grown since it was raised; null for a world whose terrain never changes. */
   geo: Geology | null;
   nextId: number;

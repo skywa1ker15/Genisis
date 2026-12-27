@@ -18,7 +18,7 @@
 import { TICKS_PER_DAY, worldDate } from './core.ts';
 import { SEA_LEVEL, SHALLOW_DEPTH, Water } from './worldgen.ts';
 import { lakeBeds, seasonalOffset } from './environment.ts';
-import { climateOffset, spellTemp, thermalSpells } from './upheaval.ts';
+import { climateOffset, freakOdds, spellTemp, thermalSpells } from './upheaval.ts';
 import { regionName } from './describe.ts';
 import { Act, BODY_PLANS, CAN_FLY, COMPARED, NOVELTIES, NOVELTY_AT, Death, FUNCTIONAL_GENES, GENES, Gene, Life, bodyPlan, describeGenome, geneticDistance, inventName, massReach, type BodyPlan, type SpeciesInfo } from './organisms.ts';
 import { capacity, type World } from './world.ts';
@@ -627,6 +627,7 @@ function giveBirth(world: World, m: number): void {
   const distinct = crossed && geneticDistance(L.genome, m * GENES, L.mate, m * GENES) >= HYBRID_DISTINCT;
   const species = distinct ? hybridSpecies(world, motherSp, sireSp, m) : motherSp;
   let born = 0;
+  const odds = freakOdds(world);
   for (let c = 0; c < n; c++) {
     // Mismatched genomes often fail to develop: hybrids are born in smaller numbers.
     if (crossed && rng.next() < 0.4) continue;
@@ -649,7 +650,7 @@ function giveBirth(world: World, m: number): void {
       G[so + g] = v < 0 ? 0 : v > 255 ? 255 : v;
       world.census.mutations++;
     }
-    if (rng.next() < FREAK_RATE) freak(world, s, species);
+    if (rng.next() < FREAK_RATE * odds) freak(world, s, species);
     L.derive(s);
     initOrganism(world, s, species, L.x[m] + rng.range(-0.6, 0.6), L.y[m] + rng.range(-0.6, 0.6), L.gen[m] + 1, m, L.id[m], L.sireId[m]);
     if (!canRest(world, s, L.x[s], L.y[s])) {

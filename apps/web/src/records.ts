@@ -17,7 +17,7 @@ export async function getJson<T>(path: string): Promise<T> {
 export const EVENT_ICONS: Record<string, string> = {
   speciation: '🧬', evolution: '🧬', hybrid: '⨯', extinction: '✝', adaptation: '🐾', eruption: '🌋', volcano_rumble: '〰', new_era: '✦', genesis: '✦', life_begins: '🌱', wildfire: '🔥', storm: '⛈',
   drought_start: '☀', drought_end: '🌧', population_boom: '▲', population_decline: '▼', new_year: '◎', census: '#', season: '◐', recovery: '🌱', land_growth: '⛰', islet: '🏝', land_bridge: '🌉',
-  hurricane: '🌀', blizzard: '❄️', heatwave: '🌡️', deluge: '☔', thunder: '⚡', plague: '☣️', blight: '🥀', bloom: '🌸', meteor: '☄️', earthquake: '💥', tsunami: '🌊', climate_shift: '🌍', strangers: '🛶', novelty: '✨', freak: '🐣',
+  hurricane: '🌀', blizzard: '❄️', heatwave: '🌡️', deluge: '☔', thunder: '⚡', plague: '☣️', blight: '🥀', bloom: '🌸', meteor: '☄️', earthquake: '💥', tsunami: '🌊', climate_shift: '🌍', strangers: '🛶', novelty: '✨', freak: '🐣', swarm: '🦗', redtide: '🩸', radiance: '🌌', frenzy: '😡', exodus: '🐾', legend: '⭐', unrest: '⚠️', fissure: '🌋', new_land: '🏔️',
 };
 
 // ------------------------------------------------------------------- eras ---

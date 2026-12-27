@@ -19,7 +19,7 @@ const BUDGET: Record<Tier, { flames: number; embers: number; fountain: number; m
 type Height = (cell: number) => number;
 
 /** Spells that spread a veil over the ground, as the shader numbers them. */
-const VEIL: Partial<Record<SpellKind, number>> = { blizzard: 1, plague: 2, blight: 3, heatwave: 4, bloom: 5 };
+const VEIL: Partial<Record<SpellKind, number>> = { blizzard: 1, plague: 2, blight: 3, heatwave: 4, bloom: 5, swarm: 6, redtide: 7, frenzy: 8 };
 /** Ground spells drawn at once; must match the arrays in the shaders (and in ground.ts). */
 export const GROUND_SPELLS = 4;
 /** The spells that change the look of the ground, in the order every shader lists them. */
@@ -478,6 +478,22 @@ void main() {
     float swim = texture2D(tNoise, p * 0.012 + vec2(sin(uTime * 0.9 + p.y * 0.08), cos(uTime * 0.7 + p.x * 0.08)) * 0.012 + vec2(0.0, uTime * 0.008)).g;
     a = (0.06 + 0.19 * smoothstep(0.3, 0.7, swim)) * (0.35 + 0.65 * shore);
     col = vec3(1.16, 0.93, 0.58) * light;
+  } else if (vKind == 6) {
+    // Locusts: a dark, boiling cloud with a grain of wings in it.
+    float n2 = texture2D(tNoise, p * 0.019 + uTime * vec2(0.021, 0.013) + n1 * 0.2).g;
+    float grain = texture2D(tNoise, p * 0.23 + vec2(sin(uTime * 3.1), cos(uTime * 2.7)) * 0.06 + uTime * 0.09).r;
+    a = smoothstep(0.34, 0.66, n2) * (0.35 + 0.6 * step(0.5, grain)) * 0.85 * shore;
+    col = mix(vec3(0.10, 0.08, 0.03), vec3(0.33, 0.27, 0.10), grain) * light;
+  } else if (vKind == 7) {
+    // Red tide: a stain in the sea, streaked by the currents.
+    float n2 = texture2D(tNoise, p * vec2(0.010, 0.017) + uTime * 0.002 + n1 * 0.15).g;
+    a = (0.35 + 0.5 * smoothstep(0.35, 0.65, n2)) * (1.0 - shore) * smoothstep(1.0, 0.45, vEdge + (n2 - 0.5) * 0.5);
+    col = mix(vec3(0.42, 0.05, 0.04), vec3(0.72, 0.16, 0.08), n2) * light;
+  } else if (vKind == 8) {
+    // Blood frenzy: dust kicked up red.
+    float n2 = texture2D(tNoise, p * 0.015 + uTime * vec2(0.006, -0.004)).g;
+    a = smoothstep(0.40, 0.72, n1 * 0.4 + n2 * 0.6) * 0.5 * shore;
+    col = mix(vec3(0.38, 0.07, 0.04), vec3(0.78, 0.30, 0.16), n2) * light;
   } else {
     // Bloom: pollen hanging in sunlit drifts.
     float n2 = texture2D(tNoise, p * 0.016 + uTime * 0.003).g;
