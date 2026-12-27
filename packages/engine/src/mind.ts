@@ -164,7 +164,7 @@ export function keepCompany(world: World, s: number, pal: number, d2: number, ef
   const L = world.life;
   const { rng } = world;
   const warm = L.warmth[s] / 255;
-  if (d2 < 30 && rng.next() < 0.006) imitate(world, s, pal);
+  if (d2 < 30 && rng.next() < 0.04) imitate(world, s, pal);
   if (d2 < 12 && rng.next() < 0.12) {
     const b = bondOf(L, s, L.id[pal]);
     if (b >= 100) bond(world, s, pal, 1 + Math.round(3 * warm * rng.next() * 2));
@@ -319,8 +319,9 @@ export function choose(world: World, s: number, p: Pulls): Goal {
       best = g;
     }
   };
-  pull(Goal.Drink, p.water < 0.22 ? 3 : thirst * thirst * 2.4 + (act === Act.SeekWater ? 0.25 : 0));
-  pull(Goal.Eat, p.ef < 0.25 ? 2.4 : (p.grazer ? 0.22 + hunger * 1.9 : hunger * 1.35) * (p.ef > 0.94 ? 0 : 1) + (act === Act.Graze ? 0.12 : 0));
+  // Near the end the body cries out, louder by the hour, and only the most twisted of instincts can drown it out.
+  pull(Goal.Drink, p.water < 0.22 ? 3 + (0.22 - p.water) * 25 : thirst * thirst * 2.4 + (act === Act.SeekWater ? 0.25 : 0));
+  pull(Goal.Eat, p.ef < 0.25 ? 2.4 + (0.25 - p.ef) * 10 : (p.grazer ? 0.22 + hunger * 1.9 : hunger * 1.35) * (p.ef > 0.94 ? 0 : 1) + (act === Act.Graze ? 0.12 : 0));
   if (p.mate) pull(Goal.Mate, 0.75 + 0.2 * temper);
   if (p.strain > 8) pull(Goal.Comfort, (p.strain - 8) * 0.09);
   if (p.rival) pull(Goal.Ground, 0.95 * temper * (0.5 + 0.7 * bold));
