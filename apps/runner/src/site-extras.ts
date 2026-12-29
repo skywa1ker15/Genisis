@@ -7,8 +7,9 @@
  *
  * All are read straight from the published checkpoint; nothing here is estimated.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readBig } from './files.ts';
 import { gunzipSync } from 'node:zlib';
 import { ACT_NAMES, BIOMES, BONDS, DEATH_NAMES, FLOW_CELLS, decodeSnapshot, describeGenome, biomeAt, regionName, speciesStats, visibleAct, describeCustom, CUSTOMS, INSTINCTS, INSTINCT_NAMES, STRIKES, STRIKE_NAMES, type Custom, type Strike, type Craft, type Landform, type Watch, type World } from '@genesis/engine';
 
@@ -318,7 +319,7 @@ export function observatoryFile(world: World): ObservatoryFile {
 export function writeExtras(stateDir: string, site: string): void {
   const file = join(stateDir, 'world.gns.gz');
   if (!existsSync(file)) return;
-  const world = decodeSnapshot(new Uint8Array(gunzipSync(readFileSync(file))));
+  const world = decodeSnapshot(new Uint8Array(gunzipSync(readBig(file))));
   writeFileSync(join(site, 'species.json'), JSON.stringify(speciesFile(world)));
   writeFileSync(join(site, 'geology.json'), JSON.stringify(geologyFile(world)));
   writeFileSync(join(site, 'observatory.json'), JSON.stringify(observatoryFile(world)));

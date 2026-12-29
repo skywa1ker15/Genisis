@@ -1163,6 +1163,38 @@ const GENE_LABELS: Record<number, string> = {
 
 // ---------------------------------------------------------------- think ---
 
+/** The nearest male of her kind within earshot (two and a half times as far as she sees), looking outwards ring by ring. -1 if there is none. */
+function callFor(world: World, s: number, sense: number): number {
+  const L = world.life;
+  const { nb, head } = world.cache;
+  const x = L.x[s];
+  const y = L.y[s];
+  const bx = (x | 0) >> 2;
+  const by = (y | 0) >> 2;
+  const sp = L.species[s];
+  let best = -1;
+  let bestD = sense * sense * 6.25;
+  const far = Math.ceil((sense * 2.5) / BUCKET);
+  for (let ring = 0; ring <= far; ring++) {
+    // Everything in this ring is at least this far off.
+    if (best >= 0 && ((ring - 1) * BUCKET) ** 2 > bestD) break;
+    for (let yy = Math.max(0, by - ring); yy <= Math.min(nb - 1, by + ring); yy++) {
+      const edge = yy === by - ring || yy === by + ring;
+      for (let xx = bx - ring; xx <= bx + ring; xx += edge || ring === 0 ? 1 : 2 * ring) {
+        if (xx < 0 || xx >= nb) continue;
+        for (let t = head[yy * nb + xx]; t >= 0; t = L.next[t]) {
+          if (L.species[t] !== sp || L.sex[t] !== 1) continue;
+          const d2 = (L.x[t] - x) ** 2 + (L.y[t] - y) ** 2;
+          if (d2 >= bestD || L.age[t] < L.maturity[t] || L.cool[t] !== 0 || L.energy[t] <= L.emax[t] * 0.4 || !suits(L, s, t) || !canEnter(world, s, L.x[t], L.y[t])) continue;
+          best = t;
+          bestD = d2;
+        }
+      }
+    }
+  }
+  return best;
+}
+
 function think(world: World, s: number): void {
   const L = world.life;
   const { stat, size, cache, rng } = world;
@@ -1218,7 +1250,7 @@ function think(world: World, s: number): void {
   let ky = 0;
   let scanned = 0;
   const nb = cache.nb;
-  const r = Math.ceil((fertile ? sense * 2.5 : sense) / BUCKET);
+  const r = Math.ceil(sense / BUCKET);
   const bx = cx >> 2;
   const by = cy >> 2;
   const y0 = by - r < 0 ? 0 : by - r;
@@ -1232,14 +1264,7 @@ function think(world: World, s: number): void {
         const dx = L.x[t] - x;
         const dy = L.y[t] - y;
         const d2 = dx * dx + dy * dy;
-        if (d2 > sense2) {
-          // Calls and scent carry further than sight: a female ready to breed can find a distant male.
-          if (fertile && d2 < mateD && d2 <= sense2 * 6.25 && L.species[t] === sp && L.sex[t] === 1 && suits(L, s, t) && canEnter(world, s, L.x[t], L.y[t]) && L.age[t] >= L.maturity[t] && L.cool[t] === 0 && L.energy[t] > L.emax[t] * 0.4) {
-            mate = t;
-            mateD = d2;
-          }
-          continue;
-        }
+        if (d2 > sense2) continue;
         if (L.doing[t] !== 0 && L.doing[t] <= TECHS && d2 < 40 && (model < 0 || rng.next() < 0.5)) model = t;
         if (d2 < 5 && L.ill[t] !== 0 && L.ill[s] === 0 && L.strain[s] !== L.strain[t] && rng.next() < 0.05) infect(world, s, L.strain[t], t);
         if (L.species[t] === sp) {
@@ -1291,6 +1316,8 @@ function think(world: World, s: number): void {
       }
     }
   }
+  // Calls and scent carry further than sight: a female ready to breed who sees no male can find a distant one.
+  if (fertile && mate < 0) mate = callFor(world, s, sense);
   // Crowding breeds parasites.
   if (kin > 8 && L.parasites[s] < 10 && rng.next() < 0.004) L.parasites[s] = 10;
 
@@ -2469,6 +2496,21 @@ function loosen(world: World): void {
     L.derive(s);
   }
   L.tame = false;
+}
+
+/**
+ * House-keeping between runs: neighbours on the ground become neighbours in memory, which makes looking around a
+ * crowded island far quicker, and the places of the dead are closed up. Changes nothing about any animal.
+ */
+export function gather(world: World): void {
+  const L = world.life;
+  const nb = world.cache.nb;
+  const key = new Float64Array(L.alive);
+  let n = 0;
+  for (let s = 0; s < L.count; s++) if (L.id[s]) key[n++] = (((L.y[s] | 0) >> 2) * nb + ((L.x[s] | 0) >> 2)) * 0x1000000 + s;
+  key.sort();
+  const to = L.arrange(Int32Array.from(key, (v) => v % 0x1000000));
+  if (world.legend) world.legend.slot = to[world.legend.slot] ?? -1;
 }
 
 function awaken(world: World): void {

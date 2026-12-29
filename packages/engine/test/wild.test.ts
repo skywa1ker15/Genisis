@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CUSTOMS, GENES, INSTINCTS, Instinct, STRIKES, TICKS_PER_DAY, WAYS, createWorld, customsDaily, decodeSnapshot, describeCustom, describeFx, dice, drawFx, driftDaily, encodeSnapshot, habit, inheritInstincts, invent, step, type World } from '../src/index.ts';
+import { CUSTOMS, GENES, INSTINCTS, Instinct, STRIKES, TICKS_PER_DAY, WAYS, createWorld, customsDaily, decodeSnapshot, describeCustom, gather, habits, Way, describeFx, dice, drawFx, driftDaily, encodeSnapshot, habit, inheritInstincts, invent, step, type World } from '../src/index.ts';
 
 const born = (seed: number, size = 192): World => {
   const w = createWorld(seed, size);
@@ -77,7 +77,49 @@ describe('customs', () => {
   });
 });
 
+describe('the energy budget', () => {
+  it('holds for every custom, alone, in pairs, and for those made before it existed', () => {
+    const w = born(8);
+    const s = first(w);
+    const L = w.life;
+    for (let n = 0; n < 400; n++) {
+      L.custom.fill(0, s * CUSTOMS, (s + 1) * CUSTOMS);
+      invent(w, s);
+      const c = w.customs.live[L.custom[s * CUSTOMS]]!;
+      expect(c.fx[Way.Feed] + c.fx[Way.Spare]).toBeLessThanOrEqual((c.where ? 0.15 : 0.06) + 0.011);
+      expect(c.fx[Way.Water]).toBeLessThanOrEqual(0.2);
+    }
+    // The pair that let one kind overrun the island: a third less energy each, paid for with next to nothing.
+    for (const k of [1, 2]) Object.assign(w.customs.live[k]!, { where: 0, fx: [0.16, 0.3, 0.29, 0, 0, 0, -0.27, 0] });
+    L.custom.set([1, 2], s * CUSTOMS);
+    const out = new Float32Array(WAYS);
+    habits(w, s, 0, out);
+    expect(out[Way.Feed] + out[Way.Spare]).toBeLessThanOrEqual(0.151);
+    w.customs.thrifty = undefined;
+    const old = decodeSnapshot(encodeSnapshot(w)).customs.live[1]!;
+    expect(old.fx[Way.Feed] + old.fx[Way.Spare]).toBeLessThanOrEqual(0.07);
+  });
+});
+
 describe('a wild world', () => {
+  it('is the same world after its animals are put in order', () => {
+    const w = born(9);
+    step(w, TICKS_PER_DAY * 5);
+    const L = w.life;
+    const tell = () => {
+      const by = new Map<number, string>();
+      const idOf = (k: number) => (k >= 0 ? L.id[k] : 0);
+      for (let s = 0; s < L.count; s++) if (L.id[s]) by.set(L.id[s], JSON.stringify([L.species[s], L.x[s], L.y[s], L.energy[s], L.mass[s], L.hunts[s], [...L.genome.subarray(s * GENES, (s + 1) * GENES)], [...L.instinct.subarray(s * INSTINCTS, (s + 1) * INSTINCTS)], L.motherId[s] && idOf(L.motherSlot[s]) === L.motherId[s], L.leaderId[s] && idOf(L.leaderSlot[s]) === L.leaderId[s], L.targetId[s] && idOf(L.target[s]) === L.targetId[s], [...L.logA.subarray(s * 10, (s + 1) * 10)]]));
+      return by;
+    };
+    const before = tell();
+    gather(w);
+    expect(L.count).toBe(L.alive);
+    expect(tell()).toEqual(before);
+    step(w, TICKS_PER_DAY);
+    expect(L.alive).toBeGreaterThan(0);
+  });
+
   it('carries on exactly from a checkpoint', () => {
     const a = born(7);
     for (let s = 0; s < a.life.count; s += 3) if (a.life.id[s]) invent(a, s);

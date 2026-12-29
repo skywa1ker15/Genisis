@@ -62,20 +62,44 @@ export interface Customs {
   past: Custom[];
   invented: number;
   changed: number;
+  /** Set once every custom on record keeps to the energy budget (see thrifty). */
+  thrifty?: boolean;
 }
 const PAST_KEPT = 60;
 /** What no customs at all add up to. */
 export const NO_WAYS = new Float32Array(WAYS);
-export const newCustoms = (): Customs => ({ live: [null], past: [], invented: 0, changed: 0 });
+export const newCustoms = (): Customs => ({ live: [null], past: [], invented: 0, changed: 0, thrifty: true });
+/** Customs from before the budget existed are cut down to it. */
+export function reckon(customs: Customs): Customs {
+  if (!customs.thrifty) for (const c of [...customs.live, ...customs.past]) if (c) c.fx = thrifty(c.fx.slice(), c.where);
+  customs.thrifty = true;
+  return customs;
+}
 
 /** No habit is all gain: together its effects cannot come to more than this. */
-function settle(rng: Rng, fx: number[]): number[] {
+function settle(rng: Rng, fx: number[], where: number): number[] {
   for (let guard = 0; guard < 20; guard++) {
     const over = fx.reduce((a, b) => a + b, 0) - 0.35;
     if (over <= 0) break;
     fx[rng.int(WAYS)] -= Math.min(over, 0.2);
   }
-  return fx.map((v) => +Math.max(-MOST, Math.min(MOST, v)).toFixed(2));
+  return thrifty(fx.map((v) => Math.max(-MOST, Math.min(MOST, v))), where);
+}
+/**
+ * A habit cannot make energy out of nothing. What it adds to a body's budget, by feeding better and by spending less
+ * taken together, is a sliver if it works everywhere and a little more if it only works in some places.
+ */
+const ENERGY = 0.15;
+const ANYWHERE = 0.06;
+const WATER = 0.2;
+export function thrifty(fx: number[], where: number): number[] {
+  const over = fx[Way.Feed] + fx[Way.Spare] - (where ? ENERGY : ANYWHERE);
+  if (over > 0) {
+    const gain = Math.max(0, fx[Way.Feed]) + Math.max(0, fx[Way.Spare]);
+    for (const w of [Way.Feed, Way.Spare]) if (fx[w] > 0) fx[w] -= (over * fx[w]) / gain;
+  }
+  fx[Way.Water] = Math.min(WATER, fx[Way.Water]);
+  return fx.map((v) => +v.toFixed(2));
 }
 const swing = (rng: Rng) => (rng.next() - 0.5) * 2 * MOST;
 
@@ -103,7 +127,8 @@ export function invent(world: World, s: number): void {
   const { rng } = world;
   const fx = new Array<number>(WAYS).fill(0);
   for (let n = 1 + rng.int(3); n > 0; n--) fx[rng.int(WAYS)] = swing(rng);
-  const c = fresh(world, s, { parent: null, depth: 0, where: rng.next() < 0.3 ? 0 : 1 + rng.int(PLACES_DONE.length - 1), fx: settle(rng, fx) });
+  const where = rng.next() < 0.3 ? 0 : 1 + rng.int(PLACES_DONE.length - 1);
+  const c = fresh(world, s, { parent: null, depth: 0, where, fx: settle(rng, fx, where) });
   if (!add(world, s, c)) return;
   world.customs.invented++;
   note(world, s, LifeNote.Invented);
@@ -127,7 +152,8 @@ export function imitate(world: World, s: number, t: number): void {
       const g = rng.int(WAYS);
       fx[g] = rng.next() < 0.3 ? swing(rng) : fx[g] + swing(rng) * 0.4;
     }
-    if (add(world, s, fresh(world, s, { parent: c.name, depth: c.depth + 1, where: rng.next() < 0.15 ? rng.int(PLACES_DONE.length) : c.where, fx: settle(rng, fx) }))) world.customs.changed++;
+    const where = rng.next() < 0.15 ? rng.int(PLACES_DONE.length) : c.where;
+    if (add(world, s, fresh(world, s, { parent: c.name, depth: c.depth + 1, where, fx: settle(rng, fx, where) }))) world.customs.changed++;
     return;
   }
   take(world, s, k);
@@ -168,6 +194,10 @@ export function habits(world: World, s: number, i: number, out: Float32Array): v
     const c = world.customs.live[custom[k]];
     if (c && done(world, c.where, i)) for (let w = 0; w < WAYS; w++) out[w] += c.fx[w];
   }
+  // Two habits together are bound by the same budget as one.
+  const over = out[Way.Feed] + out[Way.Spare] - ENERGY;
+  if (over > 0) out[Way.Spare] -= over;
+  if (out[Way.Water] > WATER) out[Way.Water] = WATER;
 }
 
 const join = (w: string[]) => (w.length < 2 ? (w[0] ?? '') : `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}`);

@@ -29,6 +29,7 @@ import {
   computeStats,
   createWorld,
   decodeSnapshot,
+  gather,
   drainCensus,
   drainEvents,
   encodeAnnals,
@@ -49,6 +50,7 @@ import {
 import { renderPng } from './render.ts';
 import { WorldStore } from './store.ts';
 import { HistoryStore, addCensus, recordsFromRuns } from './history.ts';
+import { readBig, removeBig, sendBig, writeAtomic, writeBig } from './files.ts';
 import { writeExtras } from './site-extras.ts';
 import type { SqlExecutor } from './sql.ts';
 
@@ -180,13 +182,6 @@ export interface DayRow {
 // ------------------------------------------------------------- file store ---
 const readJson = <T>(path: string, fallback: T): T => (existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as T) : fallback);
 
-/** Write via a temporary file and rename, so a crash never leaves half a file. */
-function writeAtomic(path: string, data: string | Uint8Array): void {
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, data);
-  renameSync(tmp, path);
-}
-
 export class FileStore {
   constructor(readonly dir: string) {
     mkdirSync(join(dir, 'days'), { recursive: true });
@@ -203,7 +198,7 @@ export class FileStore {
     for (const [file, recovered] of [['world.gns.gz', false], ['previous.gns.gz', true], [`archive/era${meta.era ?? 1}-world.gns.gz`, true]] as const) {
       if (!existsSync(this.p(file))) continue;
       try {
-        const world = decodeSnapshot(new Uint8Array(gunzipSync(readFileSync(this.p(file)))));
+        const world = decodeSnapshot(new Uint8Array(gunzipSync(readBig(this.p(file)))));
         if (world.seed !== meta.seed || world.size !== meta.size) throw new Error('checkpoint belongs to another world');
         return { world, recovered };
       } catch (e) {
@@ -214,8 +209,8 @@ export class FileStore {
   }
   saveWorld(world: World, keepPrevious: boolean): Buffer {
     const gz = gzipSync(encodeSnapshot(world), { level: 9 });
-    if (keepPrevious && existsSync(this.p('world.gns.gz'))) copyFileSync(this.p('world.gns.gz'), this.p('previous.gns.gz'));
-    writeAtomic(this.p('world.gns.gz'), gz);
+    if (keepPrevious && existsSync(this.p('world.gns.gz'))) sendBig(this.p('world.gns.gz'), this.p('previous.gns.gz'), copyFileSync);
+    writeBig(this.p('world.gns.gz'), gz);
     return gz;
   }
   events(): EventRow[] {
@@ -363,7 +358,7 @@ function continueEra(store: FileStore, world: World, meta: Meta, now: number, si
   mkdirSync(store.p('archive'), { recursive: true });
   for (const f of ['world.gns.gz', 'previous.gns.gz']) {
     // Never replace an archive: after an interrupted move these files may already hold the new era's world.
-    if (existsSync(store.p(f)) && !existsSync(store.p(`archive/era${from}-${f}`))) copyFileSync(store.p(f), store.p(`archive/era${from}-${f}`));
+    if (existsSync(store.p(f)) && !existsSync(store.p(`archive/era${from}-${f}`))) sendBig(store.p(f), store.p(`archive/era${from}-${f}`), copyFileSync);
   }
   expandWorld(world, size ?? Math.round(world.size / FOUNDING_SHARE));
   const { ox, oy } = world.geo!.base;
@@ -375,7 +370,7 @@ function continueEra(store: FileStore, world: World, meta: Meta, now: number, si
     detail: { era: CURRENT_ERA, previousEra: from, previousVersion: meta.version, continues: true, size: world.size, previousSize: before.size, land: world.stat.land.length, previousLand: before.land, offsetX: ox, offsetY: oy },
   });
   // The checkpoint to fall back on must fit the new map too.
-  writeAtomic(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
+  writeBig(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
   return { ...meta, size: world.size, era: CURRENT_ERA, eraStartedAt: now };
 }
 
@@ -422,9 +417,9 @@ export function runDaily(opts: DailyOptions): DailyResult {
     const from = meta.era ?? 1;
     mkdirSync(store.p('archive'), { recursive: true });
     for (const f of ['world.gns.gz', 'previous.gns.gz']) {
-      if (existsSync(store.p(f))) renameSync(store.p(f), store.p(`archive/era${from}-${f}`));
+      if (existsSync(store.p(f))) sendBig(store.p(f), store.p(`archive/era${from}-${f}`), renameSync);
     }
-    rmSync(store.p('replay.bin.gz'), { force: true });
+    removeBig(store.p('replay.bin.gz'));
     world = foundIsland(meta.seed, opts.size ?? WORLD_SIZE);
     world.events.unshift({
       tick: 0,
@@ -494,10 +489,11 @@ export function runDaily(opts: DailyOptions): DailyResult {
       meta.size = world.size;
       widenedBy = margin;
       // The checkpoint to fall back on must fit the new map too.
-      writeAtomic(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
+      writeBig(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
       log(`The sea around the island widened: the map is now ${world.size} cells across (it was ${from}).`);
     }
     if (opts.chance !== false) stir(world, getRandomValues(new Uint32Array(8)));
+    gather(world);
     const t0 = performance.now();
     while (ticks < due) {
       // Stop exactly at each day's end so the day can be recorded as it closes.
@@ -511,6 +507,8 @@ export function runDaily(opts: DailyOptions): DailyResult {
         const since = world.tick - TICKS_PER_DAY;
         const record = captureDay(world, dayCensus, [...dayEvents, ...world.events.filter((e) => e.tick > since)], realTimeOf(meta, world.tick));
         if (opts.chance !== false) stir(world, getRandomValues(new Uint32Array(8))); // every island day is decided afresh
+        // Animals wander apart from those beside them in memory; gather them again now and then, but not while the last hours are being recorded.
+        if (world.tick % (10 * TICKS_PER_DAY) === 0 && due - ticks > 3 * TICKS_PER_DAY) gather(world);
         if (firstDayPartial && dayRecords.length === 0) record.partial = true;
         dayRecords.push(record);
         dayCensus = newCensus();
@@ -540,10 +538,10 @@ export function runDaily(opts: DailyOptions): DailyResult {
   // Just carried over: the world as it stood before this run's ticks is already kept as the previous checkpoint.
   const gz = store.saveWorld(world, status !== 'genesis' && movedSince === null && widenedBy === 0);
   if (recorder && recorder.length > 0) {
-    writeAtomic(store.p('replay.bin.gz'), gzipSync(recorder.encode(), { level: 9 }));
+    writeBig(store.p('replay.bin.gz'), gzipSync(recorder.encode(), { level: 9 }));
     meta.replay = { startTick: world.tick - (recorder.length - 1) * recorder.interval, endTick: world.tick, frames: recorder.length };
   } else {
-    rmSync(store.p('replay.bin.gz'), { force: true });
+    removeBig(store.p('replay.bin.gz'));
     meta.replay = null;
   }
 
@@ -617,15 +615,15 @@ export function writeSite(stateDir: string, site: string): void {
   if (!meta) throw new Error('There is no world to publish yet.');
   mkdirSync(join(site, 'days'), { recursive: true });
   // Viewers get the world without every animal's life record, and fetch those apart when somebody asks for one.
-  const full = decodeSnapshot(new Uint8Array(gunzipSync(readFileSync(store.p('world.gns.gz')))));
+  const full = decodeSnapshot(new Uint8Array(gunzipSync(readBig(store.p('world.gns.gz')))));
   const world = gzipSync(encodeSnapshot(full, { annals: false }), { level: 9 });
   writeFileSync(join(site, 'world.gns.gz'), world);
   const annals = gzipSync(encodeAnnals(full), { level: 9 });
   writeFileSync(join(site, 'annals.bin.gz'), annals);
   let replay = null;
   if (meta.replay && existsSync(store.p('replay.bin.gz'))) {
-    const r = readFileSync(store.p('replay.bin.gz'));
-    copyFileSync(store.p('replay.bin.gz'), join(site, 'replay.bin.gz'));
+    const r = readBig(store.p('replay.bin.gz'));
+    writeFileSync(join(site, 'replay.bin.gz'), r);
     replay = { ...meta.replay, gzBytes: r.byteLength, chunkCount: 1, sha256: sha256(r), firstChunk: 0 };
   }
   const head = {
@@ -687,9 +685,9 @@ export async function importFromSql(sql: SqlExecutor, stateDir: string, log: (m:
     }
     const store = new FileStore(stateDir);
     const snap = await ws.loadSnapshot(m.version);
-    writeAtomic(store.p('world.gns.gz'), gzipSync(snap, { level: 9 }));
+    writeBig(store.p('world.gns.gz'), gzipSync(snap, { level: 9 }));
     const replay = await ws.loadReplay(m.version).catch(() => null);
-    if (replay) writeAtomic(store.p('replay.bin.gz'), gzipSync(replay, { level: 9 }));
+    if (replay) writeBig(store.p('replay.bin.gz'), gzipSync(replay, { level: 9 }));
     const page = async (table: string, key: string) => {
       const out: Record<string, unknown>[] = [];
       let last = -1;

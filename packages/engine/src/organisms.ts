@@ -479,6 +479,28 @@ export class Life {
     this.maturity[s] = Math.round(Math.max(days * 0.15, 11 * Math.sqrt(Math.sqrt(m))) * TICKS_PER_DAY_LIFE);
   }
 
+  /**
+   * Put the living in the given order (slot numbers, each living one once) and drop the empty slots. Everything
+   * that points at a slot is pointed at the new one. Returns where each old slot went, -1 for the empty.
+   */
+  arrange(order: Int32Array): Int32Array {
+    const to = new Int32Array(this.count).fill(-1);
+    order.forEach((s, k) => (to[s] = k));
+    const self = this as unknown as Record<string, AnyArray>;
+    const all = { ...FIELDS, ...LOG_FIELDS } as unknown as Record<string, readonly [unknown, number]>;
+    for (const name of [...LIFE_FIELDS, ...LIFE_LOG_FIELDS]) {
+      const [, per] = all[name];
+      const from = self[name];
+      const arr = new (from.constructor as typeof Uint8Array)(from.length) as unknown as AnyArray;
+      for (let k = 0; k < order.length; k++) for (let q = 0; q < per; q++) arr[k * per + q] = from[order[k] * per + q];
+      self[name] = arr;
+    }
+    for (const refs of [this.target, this.motherSlot, this.leaderSlot]) for (let k = 0; k < order.length; k++) refs[k] = refs[k] >= 0 && refs[k] < to.length ? to[refs[k]] : -1;
+    this.count = order.length;
+    this.rebuild();
+    return to;
+  }
+
   /** Rebuild the free list and derived traits after loading a checkpoint. */
   rebuild(): void {
     this.free = [];
@@ -493,9 +515,15 @@ export class Life {
   }
 
   /** Bytes of one persisted field for the used slots. */
-  fieldBytes(name: FieldName | (typeof LIFE_LOG_FIELDS)[number]): Uint8Array {
+  /** One field of every slot, as stored. `tidy` blanks what nobody will read again: empty slots, and the fathers' genes of litters already born. */
+  fieldBytes(name: FieldName | (typeof LIFE_LOG_FIELDS)[number], tidy = false): Uint8Array {
     const [, per] = ({ ...FIELDS, ...LOG_FIELDS } as Record<string, readonly [unknown, number]>)[name];
-    const arr = (this as unknown as Record<string, AnyArray>)[name].subarray(0, this.count * per);
+    let arr = (this as unknown as Record<string, AnyArray>)[name].subarray(0, this.count * per);
+    if (tidy) {
+      arr = arr.slice();
+      const sire = name === 'mate' || name === 'sireInstinct';
+      for (let s = 0; s < this.count; s++) if (this.id[s] === 0 || (sire && this.gest[s] === 0)) arr.fill(0, s * per, (s + 1) * per);
+    }
     return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
   }
 

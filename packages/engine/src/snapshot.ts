@@ -14,7 +14,7 @@ import { LIFE_FIELDS, LIFE_LOG_FIELDS, Life, type SpeciesInfo } from './organism
 import { newCensus, newLifeCache, refreshMaps } from './life.ts';
 import { newClimate, type Climate, type Legend, type Scar, type Spell } from './upheaval.ts';
 import { Ledger } from './annals.ts';
-import { newCustoms, type Customs } from './customs.ts';
+import { newCustoms, reckon, type Customs } from './customs.ts';
 import { newWatch, type Watch } from './observatory.ts';
 import type { Geology } from './geology.ts';
 import { newVolcano, type VolcanoState } from './volcano.ts';
@@ -72,7 +72,7 @@ export function encodeSnapshot(world: World, { annals = true } = {}): Uint8Array
     ['burning', new Uint8Array(burn.buffer)],
     ['heightDelta', new Uint8Array(delta.buffer)],
     ['carrion', world.carrion],
-    ...LIFE_FIELDS.map((f): [string, Uint8Array] => [`life.${f}`, world.life.fieldBytes(f)]),
+    ...LIFE_FIELDS.map((f): [string, Uint8Array] => [`life.${f}`, world.life.fieldBytes(f, true)]),
     // State that looks derived but is only refreshed periodically, so it must be saved for a
     // resumed world to behave exactly like one that never stopped.
     ...(annals ? annalSections(world) : []),
@@ -216,7 +216,7 @@ export function decodeSnapshot(bytes: Uint8Array, stat?: StaticWorld): World {
     legend: header.legend ?? null,
     ledger: Ledger.fromBytes(sec.get('ledger')),
     watch: header.watch ?? newWatch(),
-    customs: header.customs ?? newCustoms(),
+    customs: header.customs ? reckon(header.customs) : newCustoms(),
     nextId: header.nextId,
     heightDelta: new Map(),
     events: [],
