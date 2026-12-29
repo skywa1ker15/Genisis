@@ -492,8 +492,10 @@ export function runDaily(opts: DailyOptions): DailyResult {
       writeBig(store.p('previous.gns.gz'), gzipSync(encodeSnapshot(world), { level: 9 }));
       log(`The sea around the island widened: the map is now ${world.size} cells across (it was ${from}).`);
     }
-    if (opts.chance !== false) stir(world, getRandomValues(new Uint32Array(8)));
-    gather(world);
+    if (opts.chance !== false) {
+      stir(world, getRandomValues(new Uint32Array(8)));
+      gather(world); // changes who looks about first, so only where chance is let in anyway
+    }
     const t0 = performance.now();
     while (ticks < due) {
       // Stop exactly at each day's end so the day can be recorded as it closes.
@@ -508,7 +510,7 @@ export function runDaily(opts: DailyOptions): DailyResult {
         const record = captureDay(world, dayCensus, [...dayEvents, ...world.events.filter((e) => e.tick > since)], realTimeOf(meta, world.tick));
         if (opts.chance !== false) stir(world, getRandomValues(new Uint32Array(8))); // every island day is decided afresh
         // Animals wander apart from those beside them in memory; gather them again now and then, but not while the last hours are being recorded.
-        if (world.tick % (10 * TICKS_PER_DAY) === 0 && due - ticks > 3 * TICKS_PER_DAY) gather(world);
+        if (opts.chance !== false && world.tick % (10 * TICKS_PER_DAY) === 0 && due - ticks > 3 * TICKS_PER_DAY) gather(world);
         if (firstDayPartial && dayRecords.length === 0) record.partial = true;
         dayRecords.push(record);
         dayCensus = newCensus();
