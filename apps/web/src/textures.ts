@@ -102,9 +102,14 @@ function worley(n: number, period: number, seed: number): { near: Float32Array; 
   return { near, crack };
 }
 
-function pack(n: number, ch: Float32Array[]): THREE.DataTexture {
+type Bytes = Uint8Array<ArrayBuffer>;
+function pack(n: number, ch: Float32Array[]): Bytes {
   const d = new Uint8Array(n * n * 4);
   for (let i = 0; i < n * n; i++) for (let k = 0; k < 4; k++) d[i * 4 + k] = Math.max(0, Math.min(255, Math.round(ch[k][i] * 255)));
+  return d;
+}
+
+function sheet(n: number, d: Bytes): THREE.DataTexture {
   const t = new THREE.DataTexture(d, n, n, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter;
@@ -140,11 +145,34 @@ export interface SurfaceTextures {
   wave: THREE.DataTexture;
 }
 
+/** The same as bytes, with the sheet of puffs: slow to work out, so it is done off the page's own thread. */
+export interface SurfacePixels {
+  side: number;
+  noise: Bytes;
+  detail: Bytes;
+  wave: Bytes;
+  billow: Bytes;
+}
+
+const pixels = new Map<number, SurfacePixels>();
 const cache = new Map<number, SurfaceTextures>();
 
+/** Take in bytes worked out elsewhere. */
+export function primeSurface(p: SurfacePixels): void {
+  if (!pixels.has(p.side)) pixels.set(p.side, p);
+}
+
 export function surfaceTextures(n: number): SurfaceTextures {
-  const have = cache.get(n);
-  if (have) return have;
+  let have = cache.get(n);
+  if (!have) {
+    const p = pixels.get(n) ?? surfacePixels(n);
+    pixels.set(n, p);
+    cache.set(n, (have = { noise: sheet(n, p.noise), detail: sheet(n, p.detail), wave: sheet(n, p.wave) }));
+  }
+  return have;
+}
+
+export function surfacePixels(n: number): SurfacePixels {
   const broad = fbm(n, 4, 6, 11);
   const fine = fbm(n, 16, 5, 47);
   const cells = worley(n, 18, 5);
@@ -202,9 +230,7 @@ export function surfaceTextures(n: number): SurfaceTextures {
   for (const c of tilt(h, n, 1)) for (const v of c) steepest = Math.max(steepest, Math.abs(v - 0.5));
   const wave = pack(n, [...tilt(h, n, 0.499 / steepest), h, foam]);
 
-  const out = { noise, detail, wave };
-  cache.set(n, out);
-  return out;
+  return { side: n, noise, detail, wave, billow: billowPixels() };
 }
 
 let billow: THREE.DataTexture | undefined;
@@ -214,6 +240,12 @@ let billow: THREE.DataTexture | undefined;
  */
 export function billowTexture(): THREE.DataTexture {
   if (billow) return billow;
+  billow = sheet(256, [...pixels.values()][0]?.billow ?? billowPixels());
+  billow.wrapS = billow.wrapT = THREE.ClampToEdgeWrapping;
+  return billow;
+}
+
+function billowPixels(): Bytes {
   const n = 256;
   const half = n / 2;
   const fine = fbm(n, 16, 4, 133);
@@ -259,7 +291,5 @@ export function billowTexture(): THREE.DataTexture {
     thick[i] = Math.max(0, Math.min(1, h[i]));
     alpha[i] = Math.min(1, Math.max(0, h[i] * 1.5)) * Math.min(1, rim * 3);
   }
-  billow = pack(n, [gx, gy, thick, alpha]);
-  billow.wrapS = billow.wrapT = THREE.ClampToEdgeWrapping;
-  return billow;
+  return pack(n, [gx, gy, thick, alpha]);
 }

@@ -457,6 +457,8 @@ export class MindMarks {
   private readonly pins = new Map<PlaceKind, THREE.SpriteMaterial>();
   private threads: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   private ties: Tie[] = [];
+  private readonly here = new THREE.Vector3();
+  private readonly there = new THREE.Vector3();
 
   constructor() {
     const geo = new THREE.BufferGeometry();
@@ -519,14 +521,14 @@ export class MindMarks {
   }
 
   /** Keep the threads tied to animals that move. */
-  follow(slot: number, at: { px: Float32Array; py: Float32Array; pz: Float32Array; shown: Uint8Array }): void {
+  follow(slot: number, at: { place(slot: number, out: THREE.Vector3): boolean }): void {
     const pos = this.threads.geometry.getAttribute('position') as THREE.BufferAttribute;
     let n = 0;
-    if (slot >= 0 && at.shown[slot]) {
+    if (slot >= 0 && at.place(slot, this.here)) {
       this.ties.forEach((t, k) => {
-        const s = at.shown[t.slot] ? t.slot : slot;
-        pos.setXYZ(k * 2, at.px[slot], at.py[slot] + 1, at.pz[slot]);
-        pos.setXYZ(k * 2 + 1, at.px[s], at.py[s] + 1, at.pz[s]);
+        const to = at.place(t.slot, this.there) ? this.there : this.here;
+        pos.setXYZ(k * 2, this.here.x, this.here.y + 1, this.here.z);
+        pos.setXYZ(k * 2 + 1, to.x, to.y + 1, to.z);
       });
       n = this.ties.length;
     }
@@ -557,6 +559,8 @@ export class LayerPanel {
     private readonly show: (choice: LayerChoice | null) => LayerLegend | null,
     /** Called when the panel wants the space at the bottom of the screen. */
     private readonly makeRoom: () => void,
+    /** Fetch what the maps are made from. */
+    private readonly prepare: () => Promise<unknown>,
   ) {}
 
   get active(): boolean {
@@ -567,7 +571,7 @@ export class LayerPanel {
   open(choice?: LayerChoice): void {
     this.folded = false;
     this.makeRoom();
-    this.pick(choice ?? this.choice ?? { id: 'density' });
+    void this.pick(choice ?? this.choice ?? { id: 'density' });
   }
   toggle(): void {
     if (this.box.hidden || this.folded) this.open();
@@ -586,13 +590,25 @@ export class LayerPanel {
   }
   /** The world has moved on: paint the same layer again. */
   refresh(): void {
-    if (this.choice) this.pick(this.choice);
+    if (this.choice) void this.pick(this.choice);
   }
 
   private legend: LayerLegend | null = null;
-  private pick(choice: LayerChoice): void {
+  private async pick(choice: LayerChoice): Promise<void> {
     const w = this.world();
     if (!w) return;
+    this.choice = choice;
+    if (w.pieces && !w.pieces.detail) {
+      this.box.hidden = false;
+      this.box.replaceChildren(h('p', { class: 'layer-note' }, 'Reading the map…'));
+      try {
+        await this.prepare();
+      } catch (e) {
+        this.box.replaceChildren(h('p', { class: 'layer-note' }, (e as Error).message));
+        return;
+      }
+      if (this.choice !== choice || this.world() !== w) return; // closed or changed meanwhile
+    }
     if (choice.id === 'kind' && !choice.kind) choice.kind = this.kinds(w)[0]?.id;
     if (choice.id === 'technique' && choice.tech === undefined) {
       const crafts = [...(w.watch?.crafts ?? [])].sort((a, b) => b.holders - a.holders);
@@ -628,18 +644,18 @@ export class LayerPanel {
     const row = h('div', { class: 'layer-list', role: 'group', 'aria-label': 'Map layers' });
     for (const l of LAYERS) {
       const b = h('button', { type: 'button', class: `chip${l.id === choice.id ? ' on' : ''}`, 'aria-pressed': String(l.id === choice.id) }, h('span', { 'aria-hidden': 'true' }, l.icon), l.name);
-      b.addEventListener('click', () => this.pick({ id: l.id }));
+      b.addEventListener('click', () => void this.pick({ id: l.id }));
       row.append(b);
     }
     const at = this.box.querySelector('.layer-list')?.scrollLeft ?? 0;
     const parts: Node[] = [head, row];
     if (choice.id === 'kind' || choice.id === 'flows') {
       const kinds = this.kinds(w);
-      parts.push(this.select('Kind', [...(choice.id === 'flows' ? [{ value: 0, label: 'Every kind' }] : []), ...kinds.map((k) => ({ value: k.id, label: `${k.name} (${k.n.toLocaleString()})` }))], choice.kind ?? 0, (v) => this.pick({ ...choice, kind: v || undefined })));
+      parts.push(this.select('Kind', [...(choice.id === 'flows' ? [{ value: 0, label: 'Every kind' }] : []), ...kinds.map((k) => ({ value: k.id, label: `${k.name} (${k.n.toLocaleString()})` }))], choice.kind ?? 0, (v) => void this.pick({ ...choice, kind: v || undefined })));
     }
     if (choice.id === 'technique') {
       const held = (t: number) => w.watch?.crafts.find((c) => c.tech === t)?.holders ?? 0;
-      parts.push(this.select('Technique', TECHNIQUES.map((t, k) => ({ value: k, label: `${t.short}${held(k) ? ` (${held(k).toLocaleString()})` : ''}` })), choice.tech ?? 0, (v) => this.pick({ ...choice, tech: v })));
+      parts.push(this.select('Technique', TECHNIQUES.map((t, k) => ({ value: k, label: `${t.short}${held(k) ? ` (${held(k).toLocaleString()})` : ''}` })), choice.tech ?? 0, (v) => void this.pick({ ...choice, tech: v })));
     }
     parts.push(h('p', { class: 'layer-note' }, legend.note));
     const scale = this.scale(legend, 14);

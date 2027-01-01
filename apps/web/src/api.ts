@@ -1,5 +1,9 @@
 /** Talks to the GENESIS API. The passphrase itself never leaves this device. */
-import { attachAnnals, decodeReplay, decodeSnapshot, type Replay, type StaticWorld, type World } from '@genesis/engine';
+import { attachBlock, attachDetail, attachLedger, blockOf, decodeReplay, decodeSnapshot, recordingOf, type World } from '@genesis/engine';
+import type { Playing } from './coats.ts';
+import { gunzip } from './jobs.ts';
+import { makeScene, openReplay, openWorld } from './loader.ts';
+import type { Quality, SceneData } from './scene-data.ts';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -57,8 +61,8 @@ export interface Head {
   genesisAt: number;
   lastRunAt: number;
   replay: { startTick: number; endTick: number; frames: number; gzBytes: number; chunkCount: number; sha256: string; firstChunk: number } | null;
-  /** The life records and family ledger, published beside the world as annals.bin.gz (absent from older checkpoints). */
-  annals?: { gzBytes: number; sha256: string } | null;
+  /** Files fetched only when somebody asks for what is in them (see view.ts in the engine). */
+  pieces?: { detail: { gzBytes: number; sha256: string }; ledger: { gzBytes: number; sha256: string }; blocks: number };
 }
 export interface EventRow {
   id: number;
@@ -134,24 +138,37 @@ async function staticJson<T>(name: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function staticBlob(name: string, sha256: string): Promise<Uint8Array> {
-  const res = await fetch(`${DATA}${name}?h=${sha256.slice(0, 16)}`);
+/** What a small script in the page already asked for while the app itself was still loading (see vite.config.ts). */
+const early = (globalThis as { genesisEarly?: { head: Promise<Head>; view: Promise<ArrayBuffer> } | null }).genesisEarly;
+let earlyHead = early?.head;
+
+/** A published file, still packed. Its address changes with its contents, so the browser may keep it for good. */
+async function packed(name: string, sha256?: string, version?: number): Promise<ArrayBuffer> {
+  const res = await fetch(`${DATA}${name}?${sha256 ? `h=${sha256.slice(0, 16)}` : `v=${version}`}`);
   if (!res.ok) throw new ApiError(res.status, 'Could not download the world');
-  const gz = new Uint8Array(await res.arrayBuffer());
-  if (hex(await crypto.subtle.digest('SHA-256', gz)) !== sha256) throw new ApiError(0, 'The downloaded world failed its integrity check');
-  return new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const gz = await res.arrayBuffer();
+  await verify(gz, sha256);
+  return gz;
+}
+async function verify(gz: ArrayBuffer, sha256?: string): Promise<void> {
+  if (sha256 && hex(await crypto.subtle.digest('SHA-256', gz)) !== sha256) throw new ApiError(0, 'The downloaded world failed its integrity check');
 }
 
-/** The life records of a checkpoint: a file of their own, since most visits never need them. Null if none were published. */
-async function staticAnnals(head: Head): Promise<Uint8Array | null> {
-  if (head.annals) return staticBlob('annals.bin.gz', head.annals.sha256);
-  const res = await fetch(`${DATA}annals.bin.gz?v=${head.version}`);
-  if (!res.ok) return null;
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  // A server may have unpacked it already, or answered with a page of its own.
-  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes[4] === 0x7b ? bytes : null;
-  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+/** What has been asked for so far for a world that comes in pieces. */
+const asked = new WeakMap<World, Map<string, Promise<boolean>>>();
+function once(world: World, key: string, get: () => Promise<boolean>): Promise<boolean> {
+  let mine = asked.get(world);
+  if (!mine) asked.set(world, (mine = new Map()));
+  let p = mine.get(key);
+  if (!p) {
+    p = get();
+    mine.set(key, p);
+    p.catch(() => mine.delete(key)); // a failed download may be tried again
+  }
+  return p;
 }
+/** The detail file of a version, fetched ahead of need. */
+let ahead: { version: number; file: Promise<ArrayBuffer> } | null = null;
 
 let staticEvents: Promise<EventRow[]> | null = null;
 const staticApi = {
@@ -161,7 +178,9 @@ const staticApi = {
   },
   head: () => {
     staticEvents = null;
-    return staticJson<Head>('head.json');
+    const first = earlyHead;
+    earlyHead = undefined;
+    return first ? first.catch(() => staticJson<Head>('head.json')) : staticJson<Head>('head.json');
   },
   async events(q: { limit?: number; before?: number; minSig?: number } = {}): Promise<{ events: EventRow[] }> {
     staticEvents ??= staticJson<EventRow[]>('events.json');
@@ -197,24 +216,61 @@ const liveApi = {
   stats: (limit = 168) => call<{ stats: StatRow[] }>(`/api/stats?limit=${limit}`),
   runs: () => call<{ runs: RunRow[] }>('/api/runs?limit=12'),
 
-  /** Download, verify, decompress and decode the live checkpoint. */
-  async loadWorld(head: Head, stat?: StaticWorld): Promise<World> {
-    const bytes = STATIC ? await staticBlob('world.gns.gz', head.sha256) : await fetchBlob(head.version, 0, head.chunkCount, head.sha256);
-    return decodeSnapshot(bytes, stat);
+  /** Download the live checkpoint and prepare everything it takes to draw it. */
+  async loadWorld(head: Head, quality: Quality): Promise<{ world: World; scene: SceneData }> {
+    if (STATIC && head.pieces) {
+      let file: ArrayBuffer;
+      try {
+        file = (await early!.view).slice(0);
+        await verify(file, head.sha256);
+      } catch {
+        file = await packed('view.bin.gz', head.sha256);
+      }
+      return openWorld(file, quality);
+    }
+    const world = decodeSnapshot(await fetchBlob(head.version, 0, head.chunkCount, head.sha256));
+    return { world, scene: await makeScene(world, quality) };
   },
 
-  /** Download the recording of the latest run, if there is one. */
-  async loadReplay(head: Head): Promise<Replay | null> {
-    if (!head.replay || head.replay.frames === 0) return null;
-    const bytes = STATIC ? await staticBlob('replay.bin.gz', head.replay.sha256) : await fetchBlob(head.version, head.replay.firstChunk, head.replay.chunkCount, head.replay.sha256);
-    return decodeReplay(bytes);
+  /** Download the recording of the latest run, if there is one: `begin` is called as soon as it can be shown, `more` as the rest comes in. */
+  async loadReplay(head: Head, begin: (r: Playing) => void, more: () => void): Promise<void> {
+    if (!head.replay || head.replay.frames === 0) return;
+    if (STATIC) return openReplay(new URL(`${DATA}replay.bin.gz?h=${head.replay.sha256.slice(0, 16)}`, location.href).href, begin, more);
+    begin(recordingOf(decodeReplay(await fetchBlob(head.version, head.replay.firstChunk, head.replay.chunkCount, head.replay.sha256))));
   },
 
-  /** Give a world its life records and family ledger. False if none were published for this very checkpoint. */
-  async loadAnnals(head: Head, world: World): Promise<boolean> {
-    if (!STATIC) return false;
-    const bytes = await staticAnnals(head);
-    return !!bytes && attachAnnals(world, bytes);
+  /** Get the detail file ready, so that the first thing asked for comes at once. */
+  prefetch(head: Head): void {
+    if (STATIC && head.pieces && ahead?.version !== head.version) {
+      ahead = { version: head.version, file: packed('detail.bin.gz', head.pieces.detail.sha256) };
+      ahead.file.catch(() => (ahead = null));
+    }
+  },
+
+  /** Exact fields and the roll of every animal. */
+  detail(head: Head, world: World): Promise<boolean> {
+    if (!world.pieces || world.pieces.detail || !head.pieces) return Promise.resolve(true);
+    return once(world, 'detail', async () => {
+      this.prefetch(head);
+      const file = ahead!.file;
+      const ok = attachDetail(world, await gunzip(await file));
+      ahead = null;
+      return ok;
+    });
+  },
+
+  /** Everything about one animal (and its neighbours in memory). */
+  async animal(head: Head, world: World, slot: number): Promise<boolean> {
+    if (!(await this.detail(head, world))) return false;
+    if (!world.pieces || world.pieces.blocks.has(blockOf(slot))) return true;
+    const k = blockOf(slot);
+    return once(world, `block${k}`, async () => attachBlock(world, await gunzip(await packed(`life/${k}.bin.gz`, undefined, head.version))));
+  },
+
+  /** The family records. False if none were published for this very checkpoint. */
+  async records(head: Head, world: World): Promise<boolean> {
+    if (!world.pieces || !head.pieces) return false;
+    return once(world, 'ledger', async () => attachLedger(world, await gunzip(await packed('ledger.bin.gz', head.pieces!.ledger.sha256))));
   },
 };
 

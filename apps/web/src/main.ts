@@ -2,13 +2,14 @@ import './style.css';
 import {
   BIOMES,
   DAYS_PER_YEAR,
+  GENES,
   Gene,
   ReplayRecorder,
+  blockOf,
   TICKS_PER_DAY,
   TICKS_PER_REAL_HOUR,
   computeStats,
   createWorld,
-  decodeReplay,
   describeCell,
   describeFx,
   lavaGlow,
@@ -17,19 +18,22 @@ import {
   speciesStats,
   step,
   worldDate,
-  type Replay,
   type Spell,
   type SpeciesStats,
-  type StaticWorld,
   type World,
 } from '@genesis/engine';
 import { ApiError, STATIC, api, type EventRow, type Head, type StatRow } from './api.ts';
+import { LOOKS, type Playing } from './coats.ts';
 import type { Playback } from './creatures.ts';
+import { warmModels } from './creature-models.ts';
 import { HABITAT_COLOURS, LayerPanel } from './layers.ts';
 import { coatColour, portraitSvg } from './portrait.ts';
 import { EVENT_ICONS, planGenes } from './records.ts';
 import { Tracker, h, planNote, slotOf, type Child } from './tracker.ts';
-import { Viewer, type Quality } from './viewer.ts';
+import { makeScene } from './loader.ts';
+import type { Quality, SceneData } from './scene-data.ts';
+import { primeSurface } from './textures.ts';
+import { Viewer } from './viewer.ts';
 
 // ---------------------------------------------------------------- helpers ---
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -60,16 +64,31 @@ function ago(ms: number): string {
 const fmtReal = (ms: number) => new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const pct = (v: number) => `${Math.round((v / 255) * 100)}%`;
 
+/** A first guess at what the device can draw; how it actually fares decides the rest (see pace.ts). */
+function firstTier(): Quality {
+  const cores = navigator.hardwareConcurrency || 4;
+  const memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 4;
+  if (matchMedia('(pointer: coarse)').matches || innerWidth < 760) return cores <= 4 || memory <= 3 ? 'low' : 'medium';
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const info = gl?.getExtension('WEBGL_debug_renderer_info');
+  const card = gl && info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
+  gl?.getExtension('WEBGL_lose_context')?.loseContext();
+  if (/swiftshader|llvmpipe|software|basic render/i.test(card)) return 'low';
+  return /nvidia|geforce|rtx|radeon (rx|pro)|apple m\d/i.test(card) ? 'high' : 'medium';
+}
+
 // ------------------------------------------------------------------ state ---
 const isMobile = matchMedia('(pointer: coarse)').matches || innerWidth < 760;
-let quality = (store.get('quality') as Quality | null) ?? (isMobile ? 'medium' : 'high');
+const TIERS: readonly Quality[] = ['low', 'medium', 'high'];
+/** What the visitor chose; on 'auto' the page finds out for itself what the device can do. */
+let wanted = (['auto', ...TIERS] as const).find((q) => q === store.get('quality')) ?? 'auto';
+let quality: Quality = wanted === 'auto' ? TIERS.find((q) => q === store.get('tier')) ?? firstTier() : wanted;
 let daylight = store.get('daylight') === '1';
 let viewer: Viewer | null = null;
 let world: World | null = null;
-let stat: StaticWorld | undefined;
 let head: Head | null = null;
 let preview = false;
-let replay: Replay | null = null;
+let replay: Playing | null = null;
 let playback: Playback | null = null;
 let observing = false;
 /** How many times its ordinary pace the recording runs at. */
@@ -110,9 +129,11 @@ async function boot(): Promise<void> {
 async function connect(): Promise<void> {
   loading('Waking the world…');
   try {
-    const s = await api.status();
-    if (!s.claimed) return showClaim();
-    if (!s.authed) return showLogin();
+    if (!STATIC) {
+      const s = await api.status();
+      if (!s.claimed) return showClaim();
+      if (!s.authed) return showLogin();
+    }
     await loadLiveWorld(true);
   } catch (e) {
     showOffline(e as Error);
@@ -197,27 +218,36 @@ async function loadLiveWorld(first: boolean): Promise<void> {
     return;
   }
   if (head && hd.version === head.version && hd.sha256 === head.sha256) return;
-  if (first) {
-    loading('Forming the planet…');
-    await nextFrame();
-  }
-  const w = await api.loadWorld(hd, stat);
+  if (first) loading('Forming the planet…');
+  // While others prepare the land, the page itself has time to build the animals' bodies.
+  const coming = api.loadWorld(hd, quality);
+  coming.catch(() => {}); // dealt with below, once the bodies are built
+  if (first) await warmModels(quality === 'low').catch(() => {});
+  const { world: w, scene } = await coming;
   head = hd;
   replay = null;
   playback = null;
-  showWorld(w);
-  // The recording of the latest run arrives separately so the world appears without waiting for it.
+  await showWorld(w, scene);
+  // The recording of the latest run arrives separately, and plays while the rest of it is still coming.
   void api
-    .loadReplay(hd)
-    .then((r) => {
+    .loadReplay(
+      hd,
+      (r) => {
+        if (head !== hd) return;
+        replay = r;
+        viewer?.setReplay(r);
+        renderHud();
+      },
+      () => head === hd && viewer?.moreReplay(),
+    )
+    .catch(() => {})
+    .then(() => {
       if (head !== hd) return;
-      replay = r;
-      viewer?.setReplay(r);
-      renderHud();
-    })
-    .catch(() => {});
-  void refreshJournalBadge();
-  void showAway();
+      // With the picture up, get what the panels will want, unless every byte counts.
+      if (!isMobile && !(navigator as { connection?: { saveData?: boolean } }).connection?.saveData) api.prefetch(hd);
+      void refreshJournalBadge();
+      void showAway();
+    });
   window.clearInterval(pollTimer);
   pollTimer = window.setInterval(() => void poll(), 5 * 60_000);
 }
@@ -248,44 +278,79 @@ async function startPreview(seed = Math.floor(Math.random() * 2 ** 31), size = i
   step(w, 240, recorder.capture);
   $('banner').textContent = 'Preview world — generated on this device. It is not your persistent world and nothing here is saved.';
   $('banner').hidden = false;
-  replay = decodeReplay(recorder.encode());
-  showWorld(w);
+  replay = recorder.recording();
+  await showWorld(w, await makeScene(w, quality));
   viewer?.setReplay(replay);
   renderHud();
 }
 
-function showWorld(w: World): void {
+/** Fetch what is missing before a panel can speak of the whole world, or of one animal. Worlds that came whole have it all. */
+const detail = async (): Promise<boolean> => (world && head && !preview ? api.detail(head, world) : true);
+const animal = async (slot: number): Promise<boolean> => (world && head && !preview ? api.animal(head, world, slot) : true);
+
+async function showWorld(w: World, scene: SceneData): Promise<void> {
+  // Whoever was being watched may have died, or moved to another place in memory, by the new checkpoint.
+  const watched = tracker.id;
+  const following = tracker.following;
   world = w;
-  stat = w.stat;
+  primeSurface(scene.surface);
+  const first = !viewer;
   if (!viewer) {
     viewer = new Viewer($<HTMLCanvasElement>('view'), quality);
     viewer.setDaylight(daylight);
     viewer.setSpeed(speed);
-    viewer.onPick = ({ x, y }) => showCell(x, y);
-    viewer.onPickOrganism = (slot, live) => showOrganism(slot, live);
+    viewer.onPick = ({ x, y }) => void showCell(x, y);
+    viewer.onPickOrganism = (slot, live) => void showOrganism(slot, live);
     viewer.onPlayback = (p) => {
       playback = p;
       tracker.tick();
       renderObserved();
       renderHud();
     };
+    viewer.pace.onSpent = () => {
+      // Everything has been given up and it is still too slow: simpler pictures altogether, now and next time.
+      const down = TIERS[TIERS.indexOf(quality) - 1];
+      if (wanted === 'auto' && down) void setTier(down);
+    };
   }
-  // Whoever was being watched may have died, or moved to another place in memory, by the new checkpoint.
-  const watched = tracker.id;
-  viewer.setWorld(w);
+  const shown = new Promise<void>((r) => (viewer!.onReady = r));
+  viewer.setWorld(w, scene);
   layers.refresh();
-  const slot = watched ? slotOf(w, watched) : -1;
-  if (slot >= 0) tracker.show(slot, tracker.following);
-  else if (watched) {
-    if (observing) setObserving(false);
-    tracker.close();
+  if (watched) {
+    const there = await detail().then(() => slotOf(w, watched), () => -1);
+    if (world !== w) return;
+    if (there >= 0 && (await animal(there).catch(() => false))) tracker.show(there, following);
+    else {
+      if (observing) setObserving(false);
+      tracker.close();
+    }
   }
+  if (first) await shown;
   $('hud').hidden = false;
   $('map-tools').hidden = false;
   $('tabs').hidden = false;
   renderHud();
   hideGate();
   if (activeTab !== 'world') openTab(activeTab);
+}
+
+/** Draw at another quality, once its scene has been prepared off the page's own thread. */
+let turning = false;
+async function setTier(q: Quality): Promise<void> {
+  if (!viewer || !world || turning || q === viewer.tier) return;
+  turning = true;
+  try {
+    quality = q;
+    if (wanted === 'auto') store.set('tier', q);
+    const w = world;
+    const scene = await makeScene(w, q);
+    if (world === w) {
+      viewer.setQuality(q, scene);
+      layers.refresh();
+    }
+  } finally {
+    turning = false;
+  }
 }
 
 function renderHud(): void {
@@ -400,7 +465,7 @@ function renderNow(tick: number): void {
 function showHappening(x: Happening): void {
   if (x.slot !== undefined && world && slotOf(world, world.legend?.id ?? 0) === x.slot) {
     openTab('world');
-    return showOrganism(x.slot, true, true);
+    return void showOrganism(x.slot, true, true);
   }
   openTab('world');
   tracker.close();
@@ -481,8 +546,15 @@ async function showAway(): Promise<void> {
 }
 
 // ------------------------------------------------------------- inspector ---
-function showCell(x: number, y: number): void {
+async function showCell(x: number, y: number): Promise<void> {
   if (!world) return;
+  const w = world;
+  if (w.pieces && !w.pieces.detail) {
+    showInCell(h('div', { class: 'cell-sub' }, 'Reading the ground…'));
+    const card = $('cell').firstChild;
+    await detail().catch(() => false);
+    if (world !== w || $('cell').firstChild !== card || $('cell').hidden) return; // something else was tapped meanwhile
+  }
   const c = describeCell(world, x, y);
   const kv = (label: string, value: string) => h('div', { class: 'kv' }, h('b', {}, value), h('span', {}, label));
   const close = h('button', { class: 'icon-btn', 'aria-label': 'Close' }, '✕');
@@ -507,12 +579,27 @@ function showCell(x: number, y: number): void {
 }
 
 /** Open the dossier of the creature that was tapped. */
-function showOrganism(slot: number, live: boolean, follow = false): void {
+async function showOrganism(slot: number, live: boolean, follow = false): Promise<void> {
   if (!world) return;
-  if (live && world.life.id[slot]) {
-    clearCards();
-    tracker.show(slot, follow);
-    return;
+  const w = world;
+  if (live) {
+    let told = true;
+    if (w.pieces && !w.pieces.blocks.has(blockOf(slot))) {
+      viewer?.selectOrganism(slot, follow);
+      showInCell(h('div', { class: 'cell-sub' }, 'Reading its life…'));
+      const card = $('cell').firstChild;
+      told = await animal(slot).catch(() => false);
+      if (world !== w || $('cell').firstChild !== card || $('cell').hidden) return; // something else was tapped meanwhile
+    }
+    if (told && w.life.id[slot]) {
+      clearCards();
+      tracker.show(slot, follow);
+      return;
+    }
+    if (!told) {
+      showInCell(h('div', { class: 'cell-sub' }, 'Its records could not be fetched. Check your connection and tap it again.'));
+      return;
+    }
   }
   const close = h('button', { class: 'icon-btn', 'aria-label': 'Close' }, '✕');
   close.addEventListener('click', () => {
@@ -537,10 +624,23 @@ function clearCards(): void {
   }
 }
 
+/** Genes of any living animal: its own once its page is here, or those that show, from the recording. */
+function genesAt(slot: number): number[] {
+  const L = world!.life;
+  if (!world!.pieces || world!.pieces.blocks.has(blockOf(slot))) return Array.from(L.genome.subarray(slot * GENES, (slot + 1) * GENES));
+  const out = new Array<number>(GENES).fill(0);
+  const seen = viewer?.genesOf(slot);
+  const order = [Gene.Size, Gene.Hue, Gene.Pattern, Gene.Build, Gene.Diet, -1, Gene.Armor, Gene.Tail, Gene.Crest, Gene.Swim, Gene.Wing, Gene.Neck, Gene.Horn, Gene.Venom, Gene.Glow, Gene.Sail];
+  if (seen) for (let k = 0; k < LOOKS; k++) if (order[k] >= 0) out[order[k]] = seen[k];
+  return out;
+}
+
 const tracker = new Tracker($('dossier'), {
   world: () => world,
   act: (slot) => viewer?.actOf(slot) ?? -1,
-  records: async () => (head && world && !preview ? api.loadAnnals(head, world) : false),
+  records: async () => (head && world && !preview ? api.records(head, world) : false),
+  ready: animal,
+  genes: genesAt,
   select: (slot, follow) => viewer?.selectOrganism(slot, follow),
   visit: (x, y) => viewer?.visit(x, y),
   marks: (places, ties) => viewer?.showMind(places, ties),
@@ -564,6 +664,7 @@ const layers = new LayerPanel(
     $('away').hidden = true;
     tracker.close();
   },
+  detail,
 );
 
 /** Watch one animal with everything else out of the way. The camera goes along; the world takes no notice. */
@@ -634,6 +735,13 @@ function sparkline(values: number[], colour: string): SVGSVGElement {
 async function renderLife(body: HTMLElement): Promise<void> {
   if (!world) return;
   const w = world;
+  try {
+    await detail();
+  } catch (e) {
+    body.replaceChildren(h('div', { class: 'empty' }, (e as Error).message));
+    return;
+  }
+  if (world !== w || activeTab !== 'life') return;
   const all = speciesStats(w);
   if (all.length === 0) {
     body.replaceChildren(h('p', {}, 'No life yet. Creatures appear with the next cloud run.'));
@@ -660,7 +768,7 @@ async function renderLife(body: HTMLElement): Promise<void> {
       const slot = viewer?.findMember(sp.id, memberCursor++) ?? -1;
       if (slot < 0) return;
       openTab('world');
-      showOrganism(slot, true, true);
+      void showOrganism(slot, true, true);
     });
     const where = h('button', { class: 'mini' }, 'Where they live');
     where.addEventListener('click', () => {
@@ -880,7 +988,7 @@ function eventAction(e: EventRow): (() => void) | null {
   return () => {
     openTab('world');
     viewer?.focus(e.x!, e.y!);
-    showCell(e.x!, e.y!);
+    void showCell(e.x!, e.y!);
   };
 }
 
@@ -977,6 +1085,14 @@ function growthRows(w: World, row: (label: string, value: string, sub?: string) 
 
 async function renderEnvironment(body: HTMLElement): Promise<void> {
   if (!world) return;
+  const w0 = world;
+  try {
+    await detail();
+  } catch (e) {
+    body.replaceChildren(h('div', { class: 'empty' }, (e as Error).message));
+    return;
+  }
+  if (world !== w0 || activeTab !== 'environment') return;
   const s = computeStats(world);
   const d = worldDate(world.tick);
   const total = world.size * world.size;
@@ -1042,12 +1158,12 @@ async function renderEnvironment(body: HTMLElement): Promise<void> {
 // -------------------------------------------------------------- settings ---
 async function renderSettings(body: HTMLElement): Promise<void> {
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Graphics quality' });
-  for (const q of ['low', 'medium', 'high'] as const) {
-    const b = h('button', { class: q === quality ? 'on' : '' }, q[0].toUpperCase() + q.slice(1));
+  for (const q of ['auto', ...TIERS] as const) {
+    const b = h('button', { class: q === wanted ? 'on' : '' }, q[0].toUpperCase() + q.slice(1));
     b.addEventListener('click', () => {
-      quality = q;
+      wanted = q;
       store.set('quality', q);
-      viewer?.setQuality(q);
+      void setTier(q === 'auto' ? firstTier() : q);
       void renderSettings(body);
     });
     seg.append(b);
@@ -1059,7 +1175,7 @@ async function renderSettings(body: HTMLElement): Promise<void> {
   });
   const out: Child[] = [
     h('h3', {}, 'Graphics'),
-    h('div', { class: 'row' }, h('div', {}, 'Quality', h('small', {}, 'Low is easiest on older phones and batteries')), seg),
+    h('div', { class: 'row' }, h('div', {}, 'Quality', h('small', {}, 'Auto keeps the picture moving smoothly on this device')), seg),
     h('div', { class: 'row' }, h('div', {}, 'Daylight view', h('small', {}, 'Light the world as at midday instead of its real time of day')), sw),
     h('h3', {}, 'Simulation'),
     h(
@@ -1110,5 +1226,8 @@ async function renderSettings(body: HTMLElement): Promise<void> {
   );
   body.replaceChildren(...(out.filter(Boolean) as Node[]));
 }
+
+/** For looking under the bonnet from the browser's console. */
+(window as unknown as { genesis: unknown }).genesis = { get viewer() { return viewer; }, get world() { return world; }, refresh: poll };
 
 void boot();

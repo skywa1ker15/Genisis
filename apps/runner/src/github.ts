@@ -32,7 +32,13 @@ import {
   gather,
   drainCensus,
   drainEvents,
-  encodeAnnals,
+  encodeBlock,
+  encodeDetail,
+  encodeLedger,
+  encodeRecording,
+  encodeView,
+  blockCount,
+  ReplayReader,
   encodeSnapshot,
   expandWorld,
   seaDue,
@@ -616,31 +622,43 @@ export function writeSite(stateDir: string, site: string): void {
   const meta = store.meta();
   if (!meta) throw new Error('There is no world to publish yet.');
   mkdirSync(join(site, 'days'), { recursive: true });
-  // Viewers get the world without every animal's life record, and fetch those apart when somebody asks for one.
+  // Visitors never get the whole world at once: a small file draws the island, and the rest is fetched when somebody asks for it (see view.ts).
   const full = decodeSnapshot(new Uint8Array(gunzipSync(readBig(store.p('world.gns.gz')))));
-  const world = gzipSync(encodeSnapshot(full, { annals: false }), { level: 9 });
-  writeFileSync(join(site, 'world.gns.gz'), world);
-  const annals = gzipSync(encodeAnnals(full), { level: 9 });
-  writeFileSync(join(site, 'annals.bin.gz'), annals);
+  const put = (name: string, bytes: Uint8Array) => {
+    const gz = gzipSync(bytes, { level: 9 });
+    writeFileSync(join(site, name), gz);
+    return { gzBytes: gz.byteLength, sha256: sha256(gz) };
+  };
+  const view = put('view.bin.gz', encodeView(full));
+  const detail = put('detail.bin.gz', encodeDetail(full));
+  const ledger = put('ledger.bin.gz', encodeLedger(full));
+  rmSync(join(site, 'life'), { recursive: true, force: true });
+  mkdirSync(join(site, 'life'), { recursive: true });
+  const blocks = blockCount(full.life.count);
+  for (let k = 0; k < blocks; k++) put(`life/${k}.bin.gz`, encodeBlock(full, k));
   let replay = null;
   if (meta.replay && existsSync(store.p('replay.bin.gz'))) {
-    const r = readBig(store.p('replay.bin.gz'));
-    writeFileSync(join(site, 'replay.bin.gz'), r);
-    replay = { ...meta.replay, gzBytes: r.byteLength, chunkCount: 1, sha256: sha256(r), firstChunk: 0 };
+    // One made by an older runner is put in the form that can be played as it arrives.
+    const old = new Uint8Array(gunzipSync(readBig(store.p('replay.bin.gz'))));
+    const reader = new ReplayReader();
+    reader.push(old);
+    reader.end();
+    replay = { ...meta.replay, ...put('replay.bin.gz', encodeRecording(reader.recording!)), chunkCount: 1, firstChunk: 0 };
   }
   const head = {
     version: meta.version,
     simTick: meta.simTick,
     createdAt: meta.lastRunAt,
     chunkCount: 1,
-    gzBytes: world.byteLength,
-    sha256: sha256(world),
+    gzBytes: view.gzBytes,
+    sha256: view.sha256,
     seed: meta.seed,
     size: meta.size,
     genesisAt: meta.genesisAt,
     lastRunAt: meta.lastRunAt,
     replay,
-    annals: { gzBytes: annals.byteLength, sha256: sha256(annals) },
+    /** Files fetched on demand; each animal page is named by its number alone, and the version keeps old copies from being used. */
+    pieces: { detail, ledger, blocks },
   };
   writeFileSync(join(site, 'head.json'), JSON.stringify(head));
   writeFileSync(join(site, 'events.json'), JSON.stringify(store.events().reverse()));

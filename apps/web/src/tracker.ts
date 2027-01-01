@@ -64,6 +64,8 @@ export function planNote(genes: ArrayLike<number>): string {
 /** Who lives where in memory, so a name can be tapped; made once per checkpoint. */
 const homes = new WeakMap<World, Map<number, number>>();
 export function slotOf(world: World, id: number): number {
+  // Before its roll of animals has been fetched, a world knows only where the famous one stands.
+  if (world.pieces && !world.pieces.detail) return id && world.legend?.id === id ? world.pieces.legendSlot : -1;
   let at = homes.get(world);
   if (!at) {
     at = new Map();
@@ -213,6 +215,10 @@ export interface TrackerHooks {
   act(slot: number): number;
   /** Fetch the life records; false if there are none for this checkpoint. */
   records(): Promise<boolean>;
+  /** Fetch whatever is still missing about an animal. */
+  ready(slot: number): Promise<boolean>;
+  /** Genes of any living animal, for its portrait. */
+  genes(slot: number): number[];
   /** Turn the camera to an animal. */
   select(slot: number, follow: boolean): void;
   visit(x: number, y: number): void;
@@ -257,6 +263,11 @@ export class Tracker {
     this.fetchRecords(w);
     this.render();
     this.pin();
+  }
+
+  /** Show another animal once all about it has come in. */
+  private async goTo(slot: number): Promise<void> {
+    if (await this.on.ready(slot).catch(() => false)) this.show(slot, true);
   }
 
   close(tell = true): void {
@@ -337,7 +348,7 @@ export class Tracker {
     const name = nameOf(w, id);
     if (slot < 0 || slot === this.slot) return h('span', { class: 'who gone' }, name);
     const b = h('button', { type: 'button', class: 'who' }, name);
-    b.addEventListener('click', () => this.show(slot, true));
+    b.addEventListener('click', () => void this.goTo(slot));
     return b;
   };
 
@@ -476,8 +487,8 @@ export class Tracker {
     const word = (v: number) => (v >= 85 ? 'closest friend' : v >= 45 ? 'friend' : v > 0 ? 'familiar' : v > -45 ? 'uneasy with it' : 'rival');
     const tie = (id: number, note: string, tone: string) => {
       const slot = slotOf(w, id);
-      const row = h(slot >= 0 ? 'button' : 'div', { class: `tie ${tone}` }, slot >= 0 ? h('span', { class: 'species-pic small' }, portraitSvg(Array.from(w.life.genome.subarray(slot * GENES, (slot + 1) * GENES)))) : h('i', { class: 'pin', 'aria-hidden': 'true' }, '✝'), h('span', {}, h('b', {}, nameOf(w, id)), h('small', {}, slot >= 0 ? note : `${note} · dead or gone`)), slot >= 0 && h('em', {}, 'Go ›'));
-      if (slot >= 0) row.addEventListener('click', () => this.show(slot, true));
+      const row = h(slot >= 0 ? 'button' : 'div', { class: `tie ${tone}` }, slot >= 0 ? h('span', { class: 'species-pic small' }, portraitSvg(this.on.genes(slot))) : h('i', { class: 'pin', 'aria-hidden': 'true' }, '✝'), h('span', {}, h('b', {}, nameOf(w, id)), h('small', {}, slot >= 0 ? note : `${note} · dead or gone`)), slot >= 0 && h('em', {}, 'Go ›'));
+      if (slot >= 0) row.addEventListener('click', () => void this.goTo(slot));
       return row;
     };
     const friends = mind.bonds.filter((b) => b.value > 0);
@@ -553,7 +564,7 @@ export class Tracker {
           ? `${dayOf(p.born)} – ${p.died ? dayOf(p.died) : '?'} · ${p.died ? `died of ${(DEATH_NAMES[p.cause] ?? 'unknown causes').replace('predation', 'a hunter’s attack').replace('exposure', 'cold or heat')} at ${days(p.died - p.born)}` : 'no longer among the living'}${young}`
           : 'dead; no record kept';
     const row = h(slot >= 0 ? 'button' : 'div', { class: `tie${slot >= 0 ? ' alive' : ''}` }, h('span', {}, line && h('small', { class: 'line' }, line), h('b', {}, nameOf(w, id).replace(/^Unknown /, '')), h('small', {}, life)), slot >= 0 && h('em', {}, 'Go ›'));
-    if (slot >= 0) row.addEventListener('click', () => this.show(slot, true));
+    if (slot >= 0) row.addEventListener('click', () => void this.goTo(slot));
     return row;
   }
 

@@ -18,6 +18,8 @@ export interface Post {
   night: number;
   /** Shimmering air: screen position, reach and strength (0 = off). */
   heat: THREE.Vector4;
+  /** What the scene itself is drawn into. */
+  readonly target: THREE.WebGLRenderTarget;
   /** Full-screen passes added to each frame. */
   readonly passes: number;
   setSize(width: number, height: number, pixelRatio: number): void;
@@ -25,12 +27,15 @@ export interface Post {
   dispose(): void;
 }
 
-/** Can this device draw into (and blend in) half-float buffers? */
+/** Three packed floats in four bytes: half the traffic of half floats, and no picture here needs an alpha channel. */
+const SLIM = { format: THREE.RGBFormat, type: THREE.HalfFloatType, internalFormat: 'R11F_G11F_B10F' } as const;
+
+/** Can this device draw into (and blend in) such buffers? */
 function supported(renderer: THREE.WebGLRenderer): boolean {
   const gl = renderer.getContext() as WebGL2RenderingContext;
   if (!gl.createVertexArray) return false; // WebGL 1
   if (!renderer.extensions.has('EXT_color_buffer_float') && !renderer.extensions.has('EXT_color_buffer_half_float')) return false;
-  const probe = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
+  const probe = new THREE.WebGLRenderTarget(4, 4, { ...SLIM, depthBuffer: false });
   const before = renderer.getRenderTarget();
   renderer.setRenderTarget(probe);
   const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
@@ -46,8 +51,8 @@ export function makePost(renderer: THREE.WebGLRenderer, quality: 'medium' | 'hig
     return null;
   }
   const levels = quality === 'high' ? 5 : 4;
-  const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: quality === 'high' ? 4 : 2, depthBuffer: true });
-  const chain = Array.from({ length: levels }, () => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false }));
+  const target = new THREE.WebGLRenderTarget(4, 4, { ...SLIM, samples: quality === 'high' ? 4 : 2, depthBuffer: true });
+  const chain = Array.from({ length: levels }, () => new THREE.WebGLRenderTarget(4, 4, { ...SLIM, depthBuffer: false }));
   const texel = { value: new THREE.Vector2() };
   const src = { value: null as THREE.Texture | null };
   const flat = { depthTest: false, depthWrite: false, toneMapped: false } as const;
@@ -158,6 +163,7 @@ void main() {
   return {
     night: 0,
     heat: new THREE.Vector4(),
+    target,
     passes: levels * 2,
     setSize(width, height, pixelRatio) {
       const w = Math.max(2, Math.floor(width * pixelRatio));

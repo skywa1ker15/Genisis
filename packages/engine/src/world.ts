@@ -108,6 +108,10 @@ export interface World {
   census: Census;
   /** Derived lookups. Not persisted. */
   cache: LifeCache;
+  /** Set on a world that was loaded piece by piece to be looked at (see view.ts); such a world cannot be stepped. */
+  pieces?: import('./view.ts').Pieces;
+  /** The census of kinds, when it came ready-made. */
+  digest?: import('./describe.ts').SpeciesStats[];
 }
 
 /** Maximum plant biomass a cell can sustain right now. */

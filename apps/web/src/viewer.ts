@@ -5,30 +5,43 @@
  */
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { TICKS_PER_DAY, worldDate, type Replay, type Spell, type World } from '@genesis/engine';
+import { TICKS_PER_DAY, stillRecording, worldDate, type Spell, type World } from '@genesis/engine';
+import type { Playing } from './coats.ts';
 import { CreatureLayer, type Playback } from './creatures.ts';
 import { FloraLayer } from './flora.ts';
 import { LayerOverlay, MindMarks, type LayerChoice, type LayerLegend, type Place, type Tie } from './layers.ts';
-import { GroundMaps, groundMaterial, scarKey, sceneHeights, standing, terrainGeometry } from './ground.ts';
+import { GroundMaps, groundMaterial, terrainGeometry } from './ground.ts';
+import { Pace } from './pace.ts';
 import { makePost, type Post } from './post.ts';
 import { makeAir, makeSea, makeSky, type Sea } from './scenery.ts';
-import { surfaceTextures } from './textures.ts';
+import { QUALITY, type Quality, type SceneData } from './scene-data.ts';
+import { primeSurface, surfaceTextures } from './textures.ts';
 import { Vfx, smokeColumns } from './vfx.ts';
 import { Weather, spellPlace } from './weather.ts';
 
-export type Quality = 'low' | 'medium' | 'high';
-
-/** `triangles` is the terrain's whole budget, whatever the size of the map. */
-const QUALITY: Record<Quality, { triangles: number; pixelRatio: number; shadow: number; clouds: number; texture: number }> = {
-  low: { triangles: 60_000, pixelRatio: 1, shadow: 0, clouds: 7, texture: 128 },
-  medium: { triangles: 220_000, pixelRatio: 1.5, shadow: 2048, clouds: 13, texture: 256 },
-  high: { triangles: 600_000, pixelRatio: 2, shadow: 4096, clouds: 18, texture: 512 },
-};
+/** Soft shadow edges from four reads of the shadow map, blended, where three.js takes sixteen: every pixel of the ground pays for these. */
+{
+  const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+  const from = chunk.indexOf('#elif defined( SHADOWMAP_TYPE_PCF_SOFT )');
+  const to = chunk.indexOf('#elif defined( SHADOWMAP_TYPE_VSM )', from);
+  if (from > 0 && to > from)
+    THREE.ShaderChunk.shadowmap_pars_fragment = `${chunk.slice(0, from)}#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
+			vec2 at = shadowCoord.xy * shadowMapSize - 0.5;
+			vec2 f = fract( at );
+			vec2 uv = ( floor( at ) + 0.5 ) / shadowMapSize;
+			vec2 d = 1.0 / shadowMapSize;
+			shadow = mix(
+				mix( texture2DCompare( shadowMap, uv, shadowCoord.z ), texture2DCompare( shadowMap, uv + vec2( d.x, 0.0 ), shadowCoord.z ), f.x ),
+				mix( texture2DCompare( shadowMap, uv + vec2( 0.0, d.y ), shadowCoord.z ), texture2DCompare( shadowMap, uv + d, shadowCoord.z ), f.x ),
+				f.y );
+		${chunk.slice(to)}`;
+}
 
 const TMP = new THREE.Color();
 const REVEAL = new THREE.Vector3();
 const SPOT = new THREE.Vector3();
 const HEAT = new THREE.Vector4();
+const AT = new THREE.Vector3();
 
 /** The renderer's own filmic curve (ACES, as three.js applies it), for colours it does not reach. */
 function toneCurve(col: THREE.Color, exposure: number): void {
@@ -56,6 +69,10 @@ export class Viewer {
   private moon = new THREE.DirectionalLight(0x8fa8ff, 0);
   private hemi = new THREE.HemisphereLight(0xbfd8ff, 0x3a3326, 0.5);
   private terrain?: THREE.Mesh;
+  /** A plain copy of the land, drawn only into the shadow map. */
+  private shade?: THREE.Mesh;
+  private heightMap?: THREE.DataTexture;
+  private land = { x: 0, z: 0, reach: 1, wide: 1, deep: 1 };
   private maps?: GroundMaps;
   private heights = new Float32Array(0);
   private air = makeAir();
@@ -70,11 +87,13 @@ export class Viewer {
   private time = 0;
   private intro?: { t: number; from: THREE.Vector3; to: THREE.Vector3 };
   private marker: THREE.Mesh;
-  /** Share of the full pixel count drawn; lowered when the device cannot keep up. */
+  /** Share of the full sharpness drawn, and ticks of world time between redrawn shadows: both give way when the device cannot keep up. */
   private sharpness = 1;
-  private slow = { frames: 0, time: 0 };
+  private shadowTicks = 3;
+  readonly pace = new Pace((e) => this.ease(e));
   private world?: World;
-  private builtFor = '';
+  /** Nothing is drawn until the shaders are ready, so the page stays alive meanwhile. */
+  private ready = false;
   private quality: Quality;
   private daylight = false;
   private dirty = true;
@@ -97,7 +116,7 @@ export class Viewer {
   private inset = { bottom: 0, right: 0 };
   private clock = new THREE.Clock();
   private creatures?: CreatureLayer;
-  private replay: Replay | null = null;
+  private replay: Playing | null = null;
   private selected = -1;
   private following = false;
   private lastShadow = -1;
@@ -109,6 +128,8 @@ export class Viewer {
   onPickOrganism?: (slot: number, live: boolean) => void;
   /** Called a few times a second while the recording plays. */
   onPlayback?: (p: Playback) => void;
+  /** The first picture is on screen. */
+  onReady?: () => void;
 
   constructor(private canvas: HTMLCanvasElement, quality: Quality) {
     this.quality = quality;
@@ -195,17 +216,30 @@ export class Viewer {
     this.dirty = true;
   }
 
-  setQuality(q: Quality): void {
-    if (q === this.quality) return;
+  get tier(): Quality {
+    return this.quality;
+  }
+
+  /** Change the quality, given the scene prepared for it. */
+  setQuality(q: Quality, scene: SceneData): void {
+    if (q === this.quality || !this.world) return;
+    const { world, replay } = this;
     this.quality = q;
-    this.builtFor = '';
-    this.sharpness = 1;
+    this.pace.reset();
+    primeSurface(scene.surface);
     this.equip();
     this.resize();
-    if (this.world) {
-      const replay = this.replay;
-      this.setWorld(this.world);
-      this.setReplay(replay);
+    this.setWorld(world, scene, replay);
+  }
+
+  /** Give way, or take back, so that the picture keeps moving smoothly. */
+  private ease(e: { sharpness: number; shadowTicks: number; effort: number }): void {
+    this.shadowTicks = e.shadowTicks;
+    if (this.creatures) this.creatures.effort = e.effort;
+    this.flora?.ease(e.effort);
+    if (e.sharpness !== this.sharpness) {
+      this.sharpness = e.sharpness;
+      this.resize();
     }
   }
 
@@ -221,31 +255,26 @@ export class Viewer {
     return this.heights[i];
   }
 
-  /** Show a (new) checkpoint. Terrain geometry is reused when the planet is the same. */
-  setWorld(world: World): void {
+  /** Show a (new) checkpoint, with everything that was worked out for it beforehand (see scene-data.ts). */
+  setWorld(world: World, scene: SceneData, replay: Playing | null = null): void {
     const first = !this.world;
     this.world = world;
     const size = world.size;
-    // Mountains keep their height when the map around the founding island grows.
-    this.hscale = (world.geo?.base.size ?? size) * 0.3;
-    const key = `${world.seed}:${size}:${world.stat.revision}:${this.quality}:${scarKey(world)}`;
-    if (key !== this.builtFor) {
-      this.buildTerrain(world);
-      this.builtFor = key;
-    }
+    this.hscale = scene.hscale;
+    this.land = this.landBounds(world);
+    this.buildTerrain(world, scene);
     this.maps!.uniforms.uSpell.value = this.vfx.places;
-    this.maps!.paint(world);
-    this.buildFlora(world);
+    this.buildFlora(world, scene);
     this.buildWeather(world);
     this.applyTimeOfDay(world);
     this.shownTick = world.tick;
-    this.replay = null;
+    this.replay = replay;
     this.selected = -1;
     this.following = false;
     this.marks.set([], [], size, () => 0);
     this.buildCreatures();
     if (first) {
-      const { x, z, reach } = this.landBounds(world);
+      const { x, z, reach } = this.land;
       this.controls.target.set(x, 0, z);
       // Low enough to see the horizon on a wide screen; higher, and further back, on a tall narrow one.
       const narrow = Math.max(0, 1 - this.camera.aspect);
@@ -263,15 +292,16 @@ export class Viewer {
         this.camera.position.copy(this.intro.from);
       }
     }
+    void this.prepare();
     this.animating = true; // the sea, clouds and smoke are always moving
     this.dirty = true;
   }
 
   /** Middle and reach of the land in scene units, so the opening view fits an island of any size. */
-  private landBounds(world: World): { x: number; z: number; reach: number; wide?: number; deep?: number } {
+  private landBounds(world: World): { x: number; z: number; reach: number; wide: number; deep: number } {
     const { size } = world;
     const { land } = world.stat;
-    if (!land.length) return { x: 0, z: 0, reach: size * 0.42 };
+    if (!land.length) return { x: 0, z: 0, reach: size * 0.42, wide: size * 0.42, deep: size * 0.42 };
     const col = new Uint32Array(size);
     const row = new Uint32Array(size);
     for (const i of land) {
@@ -292,18 +322,48 @@ export class Viewer {
     return { x: (x0 + x1 - size) / 2, z: (y0 + y1 - size) / 2, reach: Math.max(x1 - x0, y1 - y0) / 2, wide: (x1 - x0) / 2, deep: (y1 - y0) / 2 };
   }
 
-  /** Attach the recording of the latest run; creatures then replay what they actually did. */
-  setReplay(replay: Replay | null): void {
+  /** Build every shader and hand over the big textures a few at a time before the first picture, without holding the page up. */
+  private async prepare(): Promise<void> {
+    this.ready = false;
+    const { world } = this;
+    const rest = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+    for (const t of [...(this.maps?.textures() ?? []), ...(this.heightMap ? [this.heightMap] : [])]) {
+      this.renderer.initTexture(t);
+      await rest();
+      if (this.world !== world) return;
+    }
+    const to = this.renderer.getRenderTarget();
+    if (this.post) this.renderer.setRenderTarget(this.post.target);
+    const built = this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
+    this.renderer.setRenderTarget(to);
+    // Some devices cannot say when they are done: draw anyway after a while.
+    await Promise.race([built, new Promise((r) => setTimeout(r, 6000))]);
+    if (this.world !== world) return;
+    this.ready = true;
+    this.dirty = true;
+    this.clock.getDelta();
+  }
+
+  /** Attach the recording of the latest run; creatures then replay what they actually did. More of it may still be on its way. */
+  setReplay(replay: Playing | null): void {
     this.replay = replay;
     this.buildCreatures();
+  }
+
+  /** Another frame of the recording has come in. */
+  moreReplay(): void {
+    this.creatures?.arrived();
   }
 
   private buildCreatures(): void {
     this.creatures?.dispose();
     this.creatures = undefined;
     const world = this.world;
-    if (!world || (world.life.count === 0 && !this.replay)) return;
-    this.creatures = new CreatureLayer(this.scene, world, this.replay, (cell) => this.groundY(world, cell), this.quality);
+    // Without a recording, everyone stands where the checkpoint has them, if it came with its animals.
+    const rec = this.replay ?? (world && world.life.count > 0 && !world.pieces ? stillRecording(world) : null);
+    if (!world || !rec || !this.heightMap) return;
+    this.creatures = new CreatureLayer(this.scene, world, rec, this.heights, this.heightMap, this.air, this.quality);
+    this.creatures.effort = this.pace.effort;
     this.creatures.speed = this.speed;
     this.lastShadow = -1;
     this.dirty = true;
@@ -326,6 +386,11 @@ export class Viewer {
   /** What an animal is doing on screen at this moment of the recording (an Act), or -1 if it is not in view of it. */
   actOf(slot: number): number {
     return this.creatures?.actOf(slot) ?? -1;
+  }
+
+  /** Genes of the animal in a slot that can be seen, as the recording has them (see coats.ts); null if it is not in it. */
+  genesOf(slot: number): Uint8Array | null {
+    return this.creatures?.genesOf(slot) ?? null;
   }
 
   /** Is the animal in this slot on screen the one alive in the checkpoint? */
@@ -369,7 +434,7 @@ export class Viewer {
       if (back) this.fly(back.target, back.offset, 0.9);
       return false;
     }
-    const { x, z, reach, wide = reach, deep = reach } = this.landBounds(this.world);
+    const { x, z, wide, deep } = this.land;
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
@@ -393,6 +458,7 @@ export class Viewer {
   selectOrganism(slot: number, follow: boolean): void {
     if (slot !== this.selected) this.marks.set([], [], this.world?.size ?? 1, () => 0);
     this.selected = slot;
+    if (this.creatures) this.creatures.pinned = slot;
     this.following = follow;
     if (slot >= 0 && follow && this.world) {
       this.intro = undefined;
@@ -405,8 +471,8 @@ export class Viewer {
         const flat = Math.hypot(offset.x, offset.z) || 1;
         offset.set((offset.x / flat) * want * 0.85, want * 0.5, (flat > 1e-3 && offset.z ? offset.z / flat : 1) * want * 0.85);
       }
-      const c = this.creatures;
-      const to = c?.shown[slot] ? new THREE.Vector3(c.px[slot], c.py[slot], c.pz[slot]) : this.controls.target.clone();
+      const to = this.controls.target.clone();
+      this.creatures?.place(slot, to);
       this.above = null;
       this.fly(to, offset, 1.3);
     }
@@ -431,29 +497,45 @@ export class Viewer {
     return members.length ? members[nth % members.length] : -1;
   }
 
-  private buildTerrain(world: World): void {
+  private buildTerrain(world: World, scene: SceneData): void {
     const size = world.size;
     const q = QUALITY[this.quality];
-    this.heights = sceneHeights(world, this.hscale);
-    if (this.terrain) {
-      this.scene.remove(this.terrain);
-      this.terrain.geometry.dispose();
-      (this.terrain.material as THREE.Material).dispose();
+    for (const m of [this.terrain, this.shade]) {
+      if (!m) continue;
+      this.scene.remove(m);
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
     }
     this.maps?.dispose();
-    this.maps = new GroundMaps(world, this.heights, this.hscale, this.quality);
-    this.terrain = new THREE.Mesh(terrainGeometry(this.heights, size, q.triangles), this.overlay.patch(groundMaterial(this.air, this.maps, this.quality, surfaceTextures(q.texture))));
-    // Animals and plants stand on the mesh as drawn, which is coarser than the map it came from.
-    this.heights = this.terrain.geometry.userData.heights;
-    this.terrain.castShadow = true;
+    this.heightMap?.dispose();
+    this.heights = scene.heights;
+    this.heightMap = new THREE.DataTexture(scene.heightMap, size, size, THREE.RedFormat, THREE.HalfFloatType);
+    this.heightMap.needsUpdate = true;
+    this.maps = new GroundMaps(world, scene.ground, this.quality);
+    this.terrain = new THREE.Mesh(terrainGeometry(scene.terrain), this.overlay.patch(groundMaterial(this.air, this.maps, this.quality, surfaceTextures(q.texture))));
     this.terrain.receiveShadow = true;
     this.scene.add(this.terrain);
+    this.shade = undefined;
+    if (scene.shade) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(scene.shade.position, 3));
+      const all = scene.shade.index.length;
+      geo.setIndex(new THREE.BufferAttribute(scene.shade.index, 1));
+      geo.setDrawRange(0, 0);
+      const m = (this.shade = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false })));
+      // Sunk a little, so that its broader facets never lay a shadow on the finer ground they stand for.
+      m.position.y = -1.4;
+      m.castShadow = true;
+      m.onBeforeShadow = () => geo.setDrawRange(0, all);
+      m.onAfterShadow = () => geo.setDrawRange(0, 0);
+      this.scene.add(m);
+    }
 
     // Sun shadows, covering the whole island.
     this.renderer.shadowMap.enabled = q.shadow > 0;
     this.sun.castShadow = q.shadow > 0;
     if (q.shadow > 0) {
-      const { x, z, reach } = this.landBounds(world);
+      const { x, z, reach } = this.land;
       const half = reach * 1.32;
       this.sun.target.position.set(x, 0, z);
       this.sun.target.updateMatrixWorld();
@@ -484,14 +566,15 @@ export class Viewer {
   }
 
   /** Plants and rocks. The layer is kept between checkpoints and rebuilt when the quality changes. */
-  private buildFlora(world: World): void {
+  private buildFlora(world: World, scene: SceneData): void {
     if (this.floraQuality !== this.quality) {
       this.flora?.dispose();
       this.flora = new FloraLayer(this.plants as unknown as THREE.Scene, this.quality);
       this.floraQuality = this.quality;
     }
     // Trees are down where the ground has just split or been struck.
-    this.flora!.build({ ...world, vegetation: standing(world) }, (cell) => this.groundY(world, cell), 1);
+    this.flora!.build({ ...world, vegetation: scene.plants }, scene.heights, scene.far);
+    this.flora!.ease(this.pace.effort);
   }
 
   /** Clouds, storms, fires and the volcano, all as the checkpoint has them. */
@@ -627,7 +710,7 @@ export class Viewer {
     this.weather.aim(a.uSunDir.value, day);
     if (this.post) this.post.night = this.layer ? 0 : 1 - day; // a legend's colours should not turn blue at dusk
     // The shadow map is only redrawn once the sun has moved enough to notice.
-    const step = Math.floor(tick / 2);
+    const step = Math.floor(tick / this.shadowTicks);
     if (step !== this.lastShadow) {
       this.lastShadow = step;
       this.renderer.shadowMap.needsUpdate = true;
@@ -731,13 +814,15 @@ export class Viewer {
 
   private loop = (): void => {
     this.raf = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.1, this.clock.getDelta());
+    const real = this.clock.getDelta();
+    const dt = Math.min(0.1, real);
+    if (!this.ready) return;
     if (this.flight) {
       const f = this.flight;
       f.t = Math.min(1, f.t + dt * f.pace);
       const c = this.creatures;
       // Fly to where the animal is by the time the camera gets there.
-      if (this.following && c && this.selected >= 0 && c.shown[this.selected]) f.to.set(c.px[this.selected], c.py[this.selected], c.pz[this.selected]);
+      if (this.following && c && this.selected >= 0) c.place(this.selected, f.to);
       const e = f.t * f.t * (3 - 2 * f.t);
       this.controls.target.lerpVectors(f.from, f.to, e);
       this.camera.position.copy(this.controls.target).add(SPOT.lerpVectors(f.offset, f.toOffset, e));
@@ -749,7 +834,7 @@ export class Viewer {
     this.weather.group.visible = clear && !this.above;
     this.vfx.group.visible = clear;
     if (this.creatures && this.world && !document.hidden) {
-      this.creatures.update(dt);
+      this.creatures.update(dt, this.camera, this.pixels);
       const pb = this.creatures.playback;
       if (pb) {
         // The sun follows the recording's own clock.
@@ -763,16 +848,16 @@ export class Viewer {
       }
       if (this.selected >= 0) {
         const c = this.creatures;
-        if (c.shown[this.selected]) {
+        if (c.place(this.selected, AT)) {
           this.marker.visible = !this.quiet;
-          this.marker.position.set(c.px[this.selected], c.py[this.selected] + 0.4, c.pz[this.selected]);
+          this.marker.position.set(AT.x, AT.y + 0.4, AT.z);
           // The ring keeps about the same size on screen, so it circles an animal up close and still shows from afar.
           this.marker.scale.setScalar(Math.max(0.4, this.camera.position.distanceTo(this.marker.position) * 0.022));
           if (this.following && !this.flight) {
             const t = this.controls.target;
-            const dx = c.px[this.selected] - t.x;
-            const dy = c.py[this.selected] - t.y;
-            const dz = c.pz[this.selected] - t.z;
+            const dx = AT.x - t.x;
+            const dy = AT.y - t.y;
+            const dz = AT.z - t.z;
             const k = Math.min(1, dt * 4);
             t.x += dx * k;
             t.y += dy * k;
@@ -808,7 +893,7 @@ export class Viewer {
       const c = this.creatures;
       if (this.flora) {
         // Clear a gap in the leaves, as wide as a small part of the view, so a chosen creature is never lost behind them.
-        const seen = watched >= 0 && c && c.shown[watched] ? { x: c.px[watched], y: c.py[watched], z: c.pz[watched] } : null;
+        const seen = watched >= 0 && c?.place(watched, AT) ? { x: AT.x, y: AT.y, z: AT.z } : null;
         this.flora.reveal(seen && { ...seen, r: this.camera.position.distanceTo(REVEAL.set(seen.x, seen.y, seen.z)) * 0.2 });
         this.flora.update(dt, this.camera);
       }
@@ -823,7 +908,7 @@ export class Viewer {
     if (!this.dirty || document.hidden) return;
     this.dirty = false;
     this.keepAbove();
-    this.keepUp(dt);
+    this.pace.frame(real);
     this.sky.position.copy(this.camera.position);
     this.sky.scale.setScalar(this.camera.far * 0.9);
     // Depth is most precise when the near plane is no closer than it has to be.
@@ -836,7 +921,16 @@ export class Viewer {
       this.aimHeat(this.post);
       this.post.render(this.scene, this.camera, this.time);
     } else this.renderer.render(this.scene, this.camera);
+    if (this.onReady) {
+      this.onReady();
+      this.onReady = undefined;
+    }
   };
+
+  /** Height of the picture as drawn. */
+  private get pixels(): number {
+    return this.renderer.domElement.height;
+  }
 
   /** Tell the last pass where on screen the air over fresh lava shimmers. */
   private aimHeat(post: Post): void {
@@ -876,19 +970,6 @@ export class Viewer {
     this.camera.lookAt(this.controls.target);
   }
 
-  /** If the device falls behind for a while, draw fewer pixels rather than fewer frames. */
-  private keepUp(dt: number): void {
-    const s = this.slow;
-    s.frames++;
-    s.time += dt;
-    if (s.frames < 45) return;
-    if (s.time / s.frames > 1 / 26 && this.sharpness > 0.6) {
-      this.sharpness *= 0.82;
-      this.resize();
-    }
-    s.frames = s.time = 0;
-  }
-
   dispose(): void {
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.resize);
@@ -898,6 +979,8 @@ export class Viewer {
     this.post?.dispose();
     this.maps?.dispose();
     this.terrain?.geometry.dispose();
+    this.shade?.geometry.dispose();
+    this.heightMap?.dispose();
     this.controls.dispose();
     this.flora?.dispose();
     this.overlay.dispose();

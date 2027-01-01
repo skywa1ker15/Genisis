@@ -114,6 +114,7 @@ export interface SpeciesStats {
 
 /** Census of every kind of creature, living or extinct. */
 export function speciesStats(world: World): SpeciesStats[] {
+  if (world.digest) return world.digest;
   const L = world.life;
   const acc = new Map<number, { n: number; juv: number; genes: Float64Array; e: number; age: number; gen: number; x: number; y: number; fo: number; hu: number }>();
   for (let s = 0; s < L.count; s++) {

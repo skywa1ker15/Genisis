@@ -1285,6 +1285,15 @@ export function creatureModel(simple = false): Model {
   return { lods, base: b, delta };
 }
 
+/** Build the bodies ahead of need, a piece at a time, so that the page stays alive meanwhile. */
+export async function warmModels(simple: boolean): Promise<void> {
+  const shapes = (shapesCache ??= traitShapes());
+  for (const k of simple ? [1, 2] : [2, 1, 0]) {
+    await new Promise((r) => setTimeout(r, 0));
+    built[k] ??= buildLod(DETAIL[k], plain(), shapes);
+  }
+}
+
 function traitShapes(): Shape[] {
   return Array.from({ length: TRAITS }, (_, t) => {
     if (t === Trait.Spread) {

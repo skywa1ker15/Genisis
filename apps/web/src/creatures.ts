@@ -4,27 +4,41 @@
  * Positions and actions come from the replay (what really happened, frame by
  * frame); looks come from each creature's own genes as recorded when it
  * entered the recording. Nothing here decides what a creature does.
+ *
+ * Only animals that stand large enough on screen have a body: they are given one of a fixed number of
+ * seats, posed on the page and drawn in full. All the others are points moved by the graphics card (see
+ * crowd.ts), so the work follows what is in view and not how many are alive.
  */
 import * as THREE from 'three';
-import { ACT_NAMES, Act, GENES, Gene, REPLAY_EMPTY, REPLAY_NEW, Water, type Replay, type ReplayLook, type World } from '@genesis/engine';
+import { ACT_NAMES, Act, REPLAY_ACT, REPLAY_EMPTY, REPLAY_ILL, REPLAY_NEW, Water, type RecordedFrame, type World } from '@genesis/engine';
+import { LOOKS, Look, MOST_SCALE, bodyScale, coat, ownSeed, ramp, tintsOf, type Playing, type Tints } from './coats.ts';
 import { GENE_TRAITS, Joint, Trait, creatureModel, type Model } from './creature-models.ts';
 import { LOOK_ROW, LOOK_TEXELS, POSE_FLOATS, creatureMaterial, dustMaterial, shadowMaterial, wakeMaterial, type CreatureUniforms } from './creature-shader.ts';
+import { Crowd } from './crowd.ts';
 import { glowHue, hornForms, novelty, warningColour } from './portrait.ts';
-import type { Quality } from './viewer.ts';
+import type { Air } from './scenery.ts';
+import type { Quality } from './scene-data.ts';
 
 const FRAMES_PER_SECOND = 2.2;
 const HOLD_SECONDS = 2.5;
 
 /**
- * When a creature is drawn with the full body and when with the middling one:
- * its size on screen in pixels, and how many of each may be drawn before the
- * bar is raised. Everything smaller gets the cheapest body.
+ * When a creature is drawn with the full body, the middling one and the plainest: its size on screen in
+ * pixels, and how many of each may be drawn before the bar is raised. Everything smaller is a point.
  */
-const LEVELS: Record<Quality, { near: number; mid: number; nearMax: number; midMax: number; farMax: number }> = {
-  low: { near: 110, mid: 30, nearMax: 24, midMax: 220, farMax: 12_000 },
-  medium: { near: 70, mid: 18, nearMax: 90, midMax: 900, farMax: 30_000 },
-  high: { near: 52, mid: 13, nearMax: 220, midMax: 2200, farMax: 80_000 },
+const LEVELS: Record<Quality, { near: number; mid: number; body: number; nearMax: number; midMax: number; seats: number }> = {
+  low: { near: 110, mid: 30, body: 9, nearMax: 20, midMax: 120, seats: 400 },
+  medium: { near: 80, mid: 24, body: 7, nearMax: 60, midMax: 400, seats: 1400 },
+  high: { near: 60, mid: 18, body: 6, nearMax: 140, midMax: 1000, seats: 3200 },
 };
+/** Bodies made ready in one picture, so that flying into a crowd never holds the page up. */
+const NEWCOMERS = 160;
+/** Cells to a side of the squares animals are looked up by. */
+const TILE = 16;
+/** Cells an animal may have moved since the frame it was filed under. */
+const STRAY = 7;
+/** Slots filed in one picture at least. */
+const FILED = 32_768;
 
 /** Actions named as flying or swimming, whatever numbers they were given. */
 const AIRBORNE = ACT_NAMES.map((n: string) => /\b(fly|flying|soar|glid)/i.test(n));
@@ -33,10 +47,6 @@ const AFLOAT = ACT_NAMES.map((n: string) => /\b(swim|div(e|ing))/i.test(n));
 const FLIGHT = 0.4;
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
-const ramp = (a: number, b: number, v: number) => {
-  const t = clamp01((v - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
 
 /** The slowly changing part of each creature's pose, eased from frame to frame. */
 const enum Ease {
@@ -82,6 +92,52 @@ interface Level {
   room: number;
 }
 
+/** Who stands in which square at one recorded frame: chains of slots, filled in over several pictures. */
+class Files {
+  readonly head: Int32Array;
+  readonly next: Int32Array;
+  /** The tallest in each square. */
+  readonly tall: Float32Array;
+  frame = -1;
+  done = 0;
+  constructor(readonly side: number, private slots: number) {
+    this.head = new Int32Array(side * side);
+    this.next = new Int32Array(slots);
+    this.tall = new Float32Array(side * side);
+  }
+  begin(frame: number): void {
+    this.frame = frame;
+    this.done = 0;
+    this.head.fill(-1);
+    this.tall.fill(0);
+  }
+  add(f: RecordedFrame, per: number, count: number, height: Float32Array): void {
+    const end = Math.min(this.slots, this.done + count);
+    const { act, x, y } = f;
+    const { head, next, side, tall } = this;
+    for (let s = this.done; s < end; s++) {
+      if (act[s] === REPLAY_EMPTY) continue;
+      const t = Math.min(side - 1, (y[s] / per) | 0) * side + Math.min(side - 1, (x[s] / per) | 0);
+      next[s] = head[t];
+      head[t] = s;
+      if (height[s] > tall[t]) tall[t] = height[s];
+    }
+    this.done = end;
+  }
+  /** Newcomers may be taller than whoever had their slot when it was filed. */
+  grow(f: RecordedFrame, per: number, height: Float32Array): void {
+    const { slot, n } = f.looks;
+    for (let i = 0; i < n; i++) {
+      const s = slot[i];
+      const t = Math.min(this.side - 1, (f.y[s] / per) | 0) * this.side + Math.min(this.side - 1, (f.x[s] / per) | 0);
+      if (height[s] > this.tall[t]) this.tall[t] = height[s];
+    }
+  }
+  get ready(): boolean {
+    return this.done >= this.slots;
+  }
+}
+
 export class CreatureLayer {
   private group = new THREE.Group();
   private levels: Level[] = [];
@@ -89,20 +145,40 @@ export class CreatureLayer {
   private uniforms: CreatureUniforms;
   private looks: THREE.DataTexture;
   private lookData: Float32Array<ArrayBuffer>;
+  private crowd: Crowd;
+  private tints: Tints[] = [];
   /** Soft dark patches on the ground under each creature, and ripples round the swimmers. */
   private shadows: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
   private wakes: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
+  /** Puffs of dust where animals fight, charge and dig. */
+  private dust: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
+
+  // ---- by slot: everyone in the recording ----
+  private slots: number;
+  /** Where the look of the animal now in a slot is written: frame and row; 255 = nobody yet. */
+  private lookFrame: Uint8Array;
+  private lookRow: Uint32Array;
+  /** How tall the animal in a slot stands in the scene. */
+  private height: Float32Array;
+  /** The last frame in which a slot changed hands. */
+  private since: Uint8Array;
+  private seatOf: Int32Array;
+  private files: [Files, Files];
+
+  // ---- by seat: those with a body ----
+  private seats: number;
+  private slotAt: Int32Array;
+  /** The picture in which a seat was last wanted. */
+  private used: Uint32Array;
+  /** Seats posed in this picture. */
+  private list: Int32Array;
+  private active = 0;
   private gait: Float32Array;
   private flap: Float32Array;
-  private slots: number;
-  private frames: number;
-  private looksByFrame: ReplayLook[][] = [];
-  private validFrom: Uint8Array;
-  // Current pose of every slot.
-  readonly px: Float32Array;
-  readonly pz: Float32Array;
-  readonly py: Float32Array;
-  readonly shown: Uint8Array;
+  private px: Float32Array;
+  private pz: Float32Array;
+  private py: Float32Array;
+  private shown: Uint8Array;
   private pose: Float32Array;
   private ease: Float32Array;
   private level: Uint8Array;
@@ -117,16 +193,26 @@ export class CreatureLayer {
   private wing: Float32Array;
   /** The colour each creature lights the ground with after dark. */
   private light: Float32Array;
-  /** Kind of the creature drawn in each slot. */
+  /** Kind of the creature drawn in each seat. */
   private kind: Uint32Array;
+  /** The slot of the animal each fighter, friend, mobber or stalker is dealing with, or -1, and the frame that was found in. */
+  private partner: Int32Array;
+  private pairedAt: Int16Array;
+  /** Seats whose look has yet to reach the graphics card. */
+  private fresh: number[] = [];
+  private sent = false;
+
   private lamps: THREE.DirectionalLight[] | null = null;
   private t = 0;
   private hold = 0;
   private applied = -1;
   private clock = 0;
+  private picture = 1;
+  /** The choice of bodies was carried over from the picture before. */
+  private rested = false;
   private strict = 1;
-  /** Distant specks in view at the last frame, before any were left out. */
-  private specks = 0;
+  /** Pixels from which an animal has a body: raised in a crowd. */
+  private body: number;
   private unit: number;
   private settings: (typeof LEVELS)[Quality];
   private hadHook: THREE.Scene['onBeforeRender'];
@@ -138,29 +224,41 @@ export class CreatureLayer {
   private b = new THREE.Color();
   /** How many of each level were drawn last, for tests and tuning. */
   readonly drawn = [0, 0, 0];
+  /** An animal that always has a body while it is there. */
+  pinned = -1;
+  /** Share of the usual number of bodies, lowered when the device falls behind. */
+  effort = 1;
   paused = false;
   /** How fast the recording runs; legs and wings keep in step with it. */
   speed = 1;
-  /** The animal each fighter, friend, mobber or stalker is dealing with, or -1. */
-  private partner: Int32Array;
-  private pairedAt = -2;
-  /** Puffs of dust where animals fight, charge and dig. */
-  private dust: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material>;
 
   constructor(
     private scene: THREE.Scene,
     private world: World,
-    private replay: Replay | null,
-    private groundY: (cell: number) => number,
+    private rec: Playing,
+    /** Drawn height of every cell, here and as a texture. */
+    private heights: Float32Array,
+    heightMap: THREE.DataTexture,
+    air: Air,
     quality: Quality,
   ) {
-    const L = world.life;
-    this.slots = Math.max(1, replay ? Math.max(replay.slots, L.count) : L.count);
-    this.frames = replay ? replay.ticks.length : 0;
+    const slots = (this.slots = Math.max(1, rec.slots));
     this.settings = LEVELS[quality];
+    this.body = this.settings.body;
     // Animals keep the size they had on the founding island when the map grows around it.
     this.unit = Math.max(1, (world.geo?.base.size ?? world.size) / 640);
-    const n = this.slots;
+    this.lookFrame = new Uint8Array(slots).fill(255);
+    this.lookRow = new Uint32Array(slots);
+    this.height = new Float32Array(slots);
+    this.since = new Uint8Array(slots);
+    this.seatOf = new Int32Array(slots).fill(-1);
+    const side = Math.ceil(world.size / TILE);
+    this.files = [new Files(side, slots), new Files(side, slots)];
+
+    const n = (this.seats = Math.min(slots, this.settings.seats));
+    this.slotAt = new Int32Array(n).fill(-1);
+    this.used = new Uint32Array(n);
+    this.list = new Int32Array(n);
     this.gait = new Float32Array(n);
     this.flap = new Float32Array(n);
     this.px = new Float32Array(n);
@@ -179,17 +277,13 @@ export class CreatureLayer {
     this.wing = new Float32Array(n);
     this.light = new Float32Array(n * 3);
     this.kind = new Uint32Array(n);
-    this.validFrom = new Uint8Array(n);
     this.partner = new Int32Array(n).fill(-1);
-    for (let s = 0; s < n; s++) {
-      this.gait[s] = ((s * 0.618) % 1) * Math.PI * 2;
-      this.flap[s] = ((s * 0.414) % 1) * Math.PI * 2;
-      this.heading[s] = (((s * 2654435761) >>> 0) / 4294967296) * Math.PI * 2;
-    }
+    this.pairedAt = new Int16Array(n).fill(-1);
 
     const rows = Math.ceil(n / LOOK_ROW);
     this.lookData = new Float32Array(LOOK_ROW * LOOK_TEXELS * rows * 4);
     this.looks = new THREE.DataTexture(this.lookData, LOOK_ROW * LOOK_TEXELS, rows, THREE.RGBAFormat, THREE.FloatType);
+    this.looks.needsUpdate = true;
     this.uniforms = { uLook: { value: this.looks }, uTime: { value: 0 } };
     this.model = creatureModel(quality === 'low');
     this.model.lods.forEach((lod, k) => {
@@ -210,52 +304,89 @@ export class CreatureLayer {
     this.shadows = this.patches(n, shadowMaterial(), 1, true);
     this.wakes = this.patches(Math.min(n, 1500), wakeMaterial(this.uniforms), 3, false);
     this.dust = this.patches(Math.min(n, 260), dustMaterial(this.uniforms), 4, true);
-    this.group.add(this.shadows, this.wakes, this.dust);
+    this.crowd = new Crowd(rec, world.size, world.life.alive, this.unit, MOST_SCALE, heightMap, air, quality);
+    this.group.add(this.shadows, this.wakes, this.dust, this.crowd.points);
 
-    if (replay && this.frames > 0) {
-      this.looksByFrame = Array.from({ length: this.frames }, () => []);
-      for (const l of replay.looks) if (l.frame < this.frames) this.looksByFrame[l.frame].push(l);
-      for (let k = 0; k < this.frames; k++) {
-        const act = replay.act[k];
-        for (let s = 0; s < replay.slots; s++) if (act[s] !== REPLAY_EMPTY && act[s] & REPLAY_NEW) this.validFrom[s] = k;
-      }
-    } else {
-      // No recording yet: show everyone where the checkpoint has them.
-      for (let s = 0; s < L.count; s++) {
-        if (L.id[s] === 0) continue;
-        const g = L.genome.subarray(s * GENES, (s + 1) * GENES);
-        this.applyLook({
-          frame: 0,
-          slot: s,
-          species: L.species[s],
-          size: g[Gene.Size],
-          hue: g[Gene.Hue],
-          pattern: g[Gene.Pattern],
-          build: g[Gene.Build],
-          diet: g[Gene.Diet],
-          grown: Math.min(255, (L.age[s] / Math.max(1, L.maturity[s])) * 255),
-          armor: g[Gene.Armor],
-          tail: g[Gene.Tail],
-          crest: g[Gene.Crest],
-          swim: g[Gene.Swim],
-          wing: g[Gene.Wing],
-          neck: g[Gene.Neck],
-          horn: g[Gene.Horn],
-          venom: g[Gene.Venom],
-          glow: g[Gene.Glow],
-          sail: g[Gene.Sail],
-        });
-      }
-    }
     scene.add(this.group);
     // Which body each creature gets depends on the camera, which is known just before drawing.
     this.hadHook = scene.onBeforeRender;
     this.hook = (renderer, sc, camera, ...rest) => {
       this.hadHook.call(scene, renderer, sc, camera, ...rest);
-      this.fill(camera as THREE.PerspectiveCamera, renderer.domElement.height);
+      this.fill(renderer, camera as THREE.PerspectiveCamera);
     };
     scene.onBeforeRender = this.hook;
-    this.update(0);
+    this.arrived();
+  }
+
+  /** More of the recording has come in. */
+  arrived(): void {
+    while (this.tints.length < this.rec.frames.length) {
+      const k = this.tints.length;
+      const { looks } = this.rec.frames[k];
+      this.tints.push(this.rec.tints?.[k] ?? tintsOf(looks));
+      if (k > 0) for (let i = 0; i < looks.n; i++) this.since[looks.slot[i]] = k;
+    }
+  }
+
+  /** Newcomers of a recorded frame take their places. */
+  private admit(k: number): void {
+    const f = this.rec.frames[k];
+    const { slot, n, genes } = f.looks;
+    for (let i = 0; i < n; i++) {
+      const s = slot[i];
+      if (this.lookFrame[s] === k && this.lookRow[s] === i) continue; // as it was, when the recording starts over
+      this.lookFrame[s] = k;
+      this.lookRow[s] = i;
+      this.height[s] = bodyScale(genes[i * LOOKS + Look.Size], genes[i * LOOKS + Look.Grown]) * this.unit;
+      if (this.seatOf[s] >= 0) this.leave(this.seatOf[s]);
+    }
+    for (const file of this.files) if (file.frame === k) file.grow(f, TILE * this.rec.scale, this.height);
+    this.crowd.dress(f, this.tints[k]);
+  }
+
+  private leave(seat: number): void {
+    const s = this.slotAt[seat];
+    if (s >= 0) this.seatOf[s] = -1;
+    this.slotAt[seat] = -1;
+    this.used[seat] = 0;
+  }
+
+  /** Give an animal a body of its own. It takes its pose at once rather than easing out of its predecessor's. */
+  private settle(seat: number, slot: number): void {
+    this.leave(seat);
+    this.slotAt[seat] = slot;
+    this.seatOf[slot] = seat;
+    this.shown[seat] = 0;
+    this.level[seat] = 2;
+    this.flat[seat] = 1;
+    this.partner[seat] = -1;
+    this.pairedAt[seat] = -1;
+    this.gait[seat] = ((slot * 0.618) % 1) * TAU;
+    this.flap[seat] = ((slot * 0.414) % 1) * TAU;
+    this.heading[seat] = ((slot * 0.6180339887) % 1) * TAU;
+    this.dress(seat, slot);
+  }
+
+  /** Put the looks of new bodies on the graphics card, each in its own corner of the texture. */
+  private sendLooks(renderer: THREE.WebGLRenderer): void {
+    if (!this.sent) {
+      renderer.initTexture(this.looks);
+      this.sent = true;
+      this.fresh.length = 0;
+      return;
+    }
+    if (!this.fresh.length) return;
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const tex = (renderer.properties.get(this.looks) as { __webglTexture: WebGLTexture }).__webglTexture;
+    const { state } = renderer;
+    state.activeTexture(gl.TEXTURE0);
+    state.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    const per = LOOK_TEXELS * 4;
+    for (const seat of this.fresh) gl.texSubImage2D(gl.TEXTURE_2D, 0, (seat % LOOK_ROW) * LOOK_TEXELS, (seat / LOOK_ROW) | 0, LOOK_TEXELS, 1, gl.RGBA, gl.FLOAT, this.lookData, seat * per);
+    this.fresh.length = 0;
   }
 
   /** Flat instanced squares lying on the ground or water. */
@@ -279,14 +410,15 @@ export class CreatureLayer {
   }
 
   /** Turn a creature's genes into its body, colours and reach. */
-  private applyLook(l: ReplayLook): void {
-    const slot = l.slot;
-    if (slot >= this.slots) return;
+  private dress(seat: number, slot: number): void {
+    const from = this.rec.frames[this.lookFrame[slot]].looks;
+    const row = this.lookRow[slot];
+    const species = from.species[row];
+    const genes = from.genes.subarray(row * LOOKS, (row + 1) * LOOKS);
+    const l = { size: genes[Look.Size], hue: genes[Look.Hue], pattern: genes[Look.Pattern], build: genes[Look.Build], diet: genes[Look.Diet], grown: genes[Look.Grown], armor: genes[Look.Armor], tail: genes[Look.Tail], crest: genes[Look.Crest], swim: genes[Look.Swim], wing: genes[Look.Wing], neck: genes[Look.Neck], horn: genes[Look.Horn], venom: genes[Look.Venom], glow: genes[Look.Glow], sail: genes[Look.Sail] };
     const g = (v: number) => clamp01(v / 255);
-    const u = g(l.size);
-    const mass = 0.25 + 2.75 * u * u;
-    const adult = Math.min(1, l.grown / 255);
-    const seed = ((slot * 2654435761 + l.species * 40503) >>> 0) / 4294967296;
+    const adult = l.grown / 255;
+    const seed = ownSeed(slot, species);
     const swim = g(l.swim);
     const wing = g(l.wing);
     const hunter = ramp(0.3, 0.75, g(l.diet));
@@ -335,18 +467,10 @@ export class CreatureLayer {
     }
     const [bend, tilt] = grazingReach(j);
 
-    // Coat from the hue and pattern genes, with a little of its own; markings darker on pale coats, paler on dark ones.
     const p = g(l.pattern);
-    const own = seed * 2 - 1;
-    const hue = l.hue / 255 + own * 0.012;
-    const light = 0.26 + 0.38 * p;
-    // Greens and blues are held back a little: no fur is that vivid.
-    const cool = ramp(0.17, 0.3, hue) * (1 - ramp(0.8, 0.92, hue));
-    this.a.setHSL((hue + 1) % 1, clamp01(0.3 + 0.35 * (1 - p) + own * 0.05) * (0.95 - 0.2 * cool), light * 0.82 + own * 0.025);
-    if (light > 0.36) this.b.copy(this.a).multiplyScalar(0.2).offsetHSL(0.02, 0.06, 0);
-    else this.b.setHSL((hue + 1.04) % 1, 0.3, 0.66);
+    coat(l.hue, l.pattern, seed, this.a, this.b);
 
-    const o = slot * LOOK_TEXELS * 4;
+    const o = seat * LOOK_TEXELS * 4;
     const D = this.lookData;
     D.set(w.subarray(0, 12), o);
     D.set(w.subarray(12, GENE_TRAITS), o + 48);
@@ -360,67 +484,110 @@ export class CreatureLayer {
       this.a.setHSL(h, s, v);
       D.set([this.a.r, this.a.g, this.a.b], o + 56);
     }
-    const light3 = slot * 3;
+    const light3 = seat * 3;
     if (glow > 0) {
       this.a.setHSL(glowHue(l.hue / 255), 1, 0.55);
       D.set([this.a.r, this.a.g, this.a.b], o + 60);
       this.light.set([this.a.r * glow, this.a.g * glow, this.a.b * glow], light3);
     } else this.light.fill(0, light3, light3 + 3);
-    this.looks.needsUpdate = true;
+    this.fresh.push(seat);
 
-    this.scale[slot] = (0.45 + 1.2 * Math.sqrt(mass)) * (0.45 + 0.55 * adult) * this.unit;
-    this.kind[slot] = l.species;
-    this.swim[slot] = swim;
-    this.wing[slot] = wing;
-    const q = slot * 4;
+    this.scale[seat] = bodyScale(l.size, l.grown) * this.unit;
+    this.kind[seat] = species;
+    this.swim[seat] = swim;
+    this.wing[seat] = wing;
+    const q = seat * 4;
     this.build[q] = 0.27 + 0.09 * w[Trait.Stocky];
     this.build[q + 1] = 0.62 + 0.15 * swim - 0.15 * biped;
     this.build[q + 2] = back;
     this.build[q + 3] = Math.max(0.12, j[Joint.HindHip]);
-    this.shown[slot] = 0; // a newcomer takes its pose at once rather than easing out of its predecessor's
   }
 
   /** Height of a slot's animal in the scene, more or less. */
   sizeOf(slot: number): number {
-    return this.scale[slot] ?? this.unit;
+    return this.height[slot] || this.unit;
   }
 
-  /** True if the creature now drawn in this slot is the one alive in the live world. */
+  /** Genes that show, as the recording has them for the animal now in a slot; null if there is none. */
+  genesOf(slot: number): Uint8Array | null {
+    const k = this.lookFrame[slot];
+    if (k === undefined || k === 255) return null;
+    return this.rec.frames[k].looks.genes.subarray(this.lookRow[slot] * LOOKS, (this.lookRow[slot] + 1) * LOOKS);
+  }
+
+  /** True if the creature now drawn in this slot is the one alive at the end of the recording. */
   isLiveOccupant(slot: number): boolean {
-    if (slot < 0 || slot >= this.world.life.count || this.world.life.id[slot] === 0) return false;
-    if (!this.replay || this.frames === 0) return true;
-    return Math.floor(this.t) >= this.validFrom[slot];
+    const { frames, ticks } = this.rec;
+    if (slot < 0 || slot >= this.slots || frames.length < ticks.length) return false;
+    return frames[frames.length - 1].act[slot] !== REPLAY_EMPTY && Math.floor(this.t) >= this.since[slot];
   }
 
-  /** Nearest drawn creature to a point on the ground, or -1. */
+  /** Is anyone in this slot at this moment of the recording? */
+  has(slot: number): boolean {
+    return this.actOf(slot) >= 0;
+  }
+
+  /** Where the animal in a slot stands now. False if there is none. */
+  place(slot: number, out: THREE.Vector3): boolean {
+    if (!this.has(slot)) return false;
+    const seat = this.seatOf[slot];
+    if (seat >= 0 && this.shown[seat] && this.used[seat] >= this.picture - 1) {
+      out.set(this.px[seat], this.py[seat], this.pz[seat]);
+      return true;
+    }
+    const [x, y] = this.at(slot);
+    const half = this.world.size / 2;
+    out.set(x - half, Math.max(0, this.heightAt(x, y)), y - half);
+    return true;
+  }
+
+  /** Cell position of a slot's animal between two recorded frames. */
+  private at(slot: number): [number, number] {
+    const k = Math.floor(this.t);
+    const f = this.rec.frames[k];
+    const g = this.rec.frames[Math.min(this.rec.frames.length - 1, k + 1)];
+    const stay = g.act[slot] === REPLAY_EMPTY || (g !== f && (g.act[slot] & REPLAY_NEW) !== 0);
+    const a = stay ? 0 : this.t - k;
+    return [(f.x[slot] + (g.x[slot] - f.x[slot]) * a) / this.rec.scale, (f.y[slot] + (g.y[slot] - f.y[slot]) * a) / this.rec.scale];
+  }
+
+  /** Nearest creature to a point on the ground, or -1. */
   nearest(x: number, z: number, radius: number): number {
+    const half = this.world.size / 2;
     let best = -1;
     let bestD = radius * radius;
-    for (let s = 0; s < this.slots; s++) {
-      if (!this.shown[s]) continue;
-      const dx = this.px[s] - x;
-      const dz = this.pz[s] - z;
-      const d = dx * dx + dz * dz;
+    const spot = new THREE.Vector3();
+    this.around(x + half, z + half, radius, (s) => {
+      if (!this.place(s, spot)) return;
+      const d = (spot.x - x) ** 2 + (spot.z - z) ** 2;
       if (d < bestD) {
         bestD = d;
         best = s;
       }
-    }
+    });
     return best;
   }
 
+  /** Everyone filed near a place, in cells. */
+  private around(x: number, y: number, radius: number, visit: (slot: number) => void): void {
+    const { head, next, side } = this.files[0];
+    const r = radius + STRAY;
+    const x1 = Math.min(side - 1, Math.floor((x + r) / TILE));
+    const y1 = Math.min(side - 1, Math.floor((y + r) / TILE));
+    for (let v = Math.max(0, Math.floor((y - r) / TILE)); v <= y1; v++) for (let u = Math.max(0, Math.floor((x - r) / TILE)); u <= x1; u++) for (let s = head[v * side + u]; s >= 0; s = next[s]) visit(s);
+  }
+
   get playback(): Playback | null {
-    if (!this.replay || this.frames === 0) return null;
-    const r = this.replay;
-    const f = Math.min(this.frames - 1, this.t);
-    return { tick: r.ticks[0] + f * r.interval, startTick: r.ticks[0], endTick: r.ticks[this.frames - 1], atEnd: this.t >= this.frames - 1 };
+    const { ticks, interval } = this.rec;
+    if (ticks.length < 2) return null;
+    const last = ticks.length - 1;
+    return { tick: ticks[0] + Math.min(last, this.t) * interval, startTick: ticks[0], endTick: ticks[last], atEnd: this.t >= last };
   }
 
   restart(): void {
     this.t = 0;
     this.hold = 0;
     this.applied = -1;
-    this.shown.fill(0);
   }
 
   /** Ground height between cell centres, so animals do not step up and down as they cross cells. */
@@ -433,111 +600,201 @@ export class CreatureLayer {
     const fx = cx - ix;
     const fy = cy - iy;
     const i = iy * size + ix;
-    const h = this.groundY;
-    return (h(i) * (1 - fx) + h(i + 1) * fx) * (1 - fy) + (h(i + size) * (1 - fx) + h(i + size + 1) * fx) * fy;
+    const h = this.heights;
+    return (h[i] * (1 - fx) + h[i + 1] * fx) * (1 - fy) + (h[i + size] * (1 - fx) + h[i + size + 1] * fx) * fy;
   }
 
   /** What the animal in a slot is doing at this moment of the recording (an Act), or -1 if it is not there. */
   actOf(slot: number): number {
     if (slot < 0 || slot >= this.slots) return -1;
-    if (this.replay && this.frames > 0) {
-      const a = this.replay.act[Math.min(this.frames - 1, Math.floor(this.t))][slot];
-      return a === undefined || a === REPLAY_EMPTY ? -1 : a & 0x7f;
-    }
-    const L = this.world.life;
-    return slot < L.count && L.id[slot] ? L.act[slot] : -1;
+    const k = Math.floor(this.t);
+    const a = this.rec.frames[k].act[slot];
+    if (a === REPLAY_EMPTY) return -1;
+    const g = this.rec.frames[Math.min(this.rec.frames.length - 1, k + 1)].act[slot];
+    // About to die, or already replaced, before the next frame.
+    if (this.t - k >= 0.6 && (g === REPLAY_EMPTY || g & REPLAY_NEW)) return -1;
+    return a & REPLAY_ACT;
   }
 
-  /** Find whom each fighter, friend, mobber and stalker is dealing with: the nearest animal that fits. Done once per recorded frame. */
-  private pairUp(frame: number): void {
-    if (this.pairedAt === frame) return;
-    this.pairedAt = frame;
-    const r = this.frames > 0 ? this.replay : null;
-    const L = this.world.life;
-    const n = r ? r.slots : L.count;
-    const act = r ? r.act[frame] : L.act;
-    const xs = r ? r.x[frame] : L.x;
-    const ys = r ? r.y[frame] : L.y;
-    const cell = NEAR_CELLS * (r ? r.scale : 1);
-    const at = (s: number) => (r ? act[s] !== REPLAY_EMPTY : L.id[s] !== 0);
-    const busy: number[] = [];
-    const wanted = new Set<number>();
-    this.partner.fill(-1);
-    for (let s = 0; s < n; s++) {
-      if (!at(s) || !TOWARD.has(act[s] & 0x7f)) continue;
-      busy.push(s);
-      const cx = Math.floor(xs[s] / cell);
-      const cy = Math.floor(ys[s] / cell);
-      for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) wanted.add((cy + v) * 65536 + cx + u);
+  /** Find whom a fighter, friend, mobber or stalker is dealing with: the nearest animal that fits. Done once per recorded frame. */
+  private pairUp(seat: number, frame: number): void {
+    if (this.pairedAt[seat] === frame) return;
+    this.pairedAt[seat] = frame;
+    this.partner[seat] = -1;
+    const f = this.rec.frames[frame];
+    const who = this.slotAt[seat];
+    if (who < 0) return;
+    const mine = f.act[who] & REPLAY_ACT;
+    if (!TOWARD.has(mine)) return;
+    const per = this.rec.scale;
+    const x = f.x[who];
+    const y = f.y[who];
+    let best = (NEAR_CELLS * per) ** 2;
+    const kindAt = (s: number) => (this.lookFrame[s] === 255 ? 0 : this.rec.frames[this.lookFrame[s]].looks.species[this.lookRow[s]]);
+    const own = this.kind[seat];
+    this.around(x / per, y / per, NEAR_CELLS - STRAY, (o) => {
+      if (o === who || f.act[o] === REPLAY_EMPTY) return;
+      const d = (f.x[o] - x) ** 2 + (f.y[o] - y) ** 2;
+      if (d >= best) return;
+      const other = f.act[o] & REPLAY_ACT;
+      if (mine === Act.Fight ? other === Act.Fight && kindAt(o) === own : mine === Act.Bond ? other === Act.Bond : mine === Act.Mob ? other === Act.Hunt || other === Act.Stalk : kindAt(o) !== own) {
+        best = d;
+        this.partner[seat] = o;
+      }
+    });
+  }
+
+  /** Move the recording on. */
+  private advance(dt: number, step: number): void {
+    const { frames, ticks } = this.rec;
+    const have = frames.length - 1;
+    if (!this.paused) {
+      if (this.t >= ticks.length - 1) {
+        this.hold += dt;
+        if (this.hold > HOLD_SECONDS && have > 0) this.restart();
+      } else this.t = Math.min(have, this.t + step * FRAMES_PER_SECOND); // never past what has arrived
     }
-    if (!busy.length) return;
-    const bins = new Map<number, number[]>();
-    for (let s = 0; s < n; s++) {
-      if (!at(s)) continue;
-      const key = Math.floor(ys[s] / cell) * 65536 + Math.floor(xs[s] / cell);
-      if (!wanted.has(key)) continue;
-      const b = bins.get(key);
-      if (b) b.push(s);
-      else bins.set(key, [s]);
+    const f0 = Math.floor(this.t);
+    while (this.applied < f0) this.admit(++this.applied);
+
+    // File everyone under the square they stand in, the next frame ahead of time.
+    const per = TILE * this.rec.scale;
+    if (this.files[0].frame !== f0) {
+      if (this.files[1].frame === f0) this.files.reverse();
+      else this.files[0].begin(f0);
     }
-    const fits = (mine: number, other: number, same: boolean) =>
-      mine === Act.Fight ? other === Act.Fight && same : mine === Act.Bond ? other === Act.Bond : mine === Act.Mob ? other === Act.Hunt || other === Act.Stalk : !same;
-    for (const s of busy) {
-      const mine = act[s] & 0x7f;
-      const cx = Math.floor(xs[s] / cell);
-      const cy = Math.floor(ys[s] / cell);
-      let best = cell * cell;
-      for (let v = -1; v <= 1; v++) {
-        for (let u = -1; u <= 1; u++) {
-          for (const o of bins.get((cy + v) * 65536 + cx + u) ?? []) {
-            if (o === s) continue;
-            const d = (xs[o] - xs[s]) ** 2 + (ys[o] - ys[s]) ** 2;
-            if (d < best && fits(mine, act[o] & 0x7f, this.kind[o] === this.kind[s])) {
-              best = d;
-              this.partner[s] = o;
-            }
-          }
+    if (!this.files[0].ready) this.files[0].add(frames[f0], per, this.slots, this.height);
+    const then = f0 >= ticks.length - 1 ? 0 : Math.min(have, f0 + 1);
+    const ahead = this.files[1];
+    if (then !== f0) {
+      if (ahead.frame !== then) ahead.begin(then);
+      else if (!ahead.ready) ahead.add(frames[then], per, Math.max(FILED, this.slots / 20), this.height);
+    }
+    const f1 = Math.min(have, f0 + 1);
+    this.crowd.show(f0, f1, this.t - f0, f1 === f0 ? [0, 1] : f1 >= ticks.length - 1 ? [0] : [f1 + 1]);
+  }
+
+  /** Decide who has a body in this picture. */
+  private seat(camera: THREE.PerspectiveCamera, pixels: number): void {
+    // In a great crowd, every second picture will do: who counts as near has slack enough for one.
+    const missing = this.pinned >= 0 && this.seatOf[this.pinned] < 0 && this.has(this.pinned);
+    this.rested = !this.rested && !missing && this.active > 300 && this.slots > 100_000;
+    if (this.rested) return;
+    this.picture++;
+    const now = this.picture;
+    this.frustum.setFromProjectionMatrix(this.m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const { planes } = this.frustum;
+    const zoom = (camera.projectionMatrix.elements[5] * pixels) / 2;
+    const cam = camera.position;
+    const half = this.world.size / 2;
+    const f0 = Math.floor(this.t);
+    const f = this.rec.frames[f0];
+    const g = this.rec.frames[Math.min(this.rec.frames.length - 1, f0 + 1)];
+    const a = this.t - f0;
+    const per = this.rec.scale;
+    const room = Math.max(1, Math.min(this.seats, Math.round(this.seats * this.effort)));
+    const limit = Math.ceil(room * 0.94);
+    let n = 0;
+    let want = 0;
+    const late: number[] = [];
+    const take = (s: number): void => {
+      const seat = this.seatOf[s];
+      if (seat >= 0) {
+        if (this.used[seat] !== now) {
+          this.used[seat] = now;
+          this.list[n++] = seat;
+        }
+      } else late.push(s);
+    };
+    if (this.pinned >= 0 && this.has(this.pinned) && this.lookFrame[this.pinned] !== 255) take(this.pinned);
+    const reach = (MOST_SCALE * this.unit * zoom) / this.body;
+    // From high above nobody is near enough, and nothing needs looking up.
+    if (cam.y < reach) {
+      const { head, next, side, tall } = this.files[0];
+      const bar = this.body * 0.95;
+      const x0 = Math.max(0, Math.floor((cam.x + half - reach) / TILE));
+      const x1 = Math.min(side - 1, Math.floor((cam.x + half + reach) / TILE));
+      const y0 = Math.max(0, Math.floor((cam.z + half - reach) / TILE));
+      const y1 = Math.min(side - 1, Math.floor((cam.z + half + reach) / TILE));
+      const wide = TILE * 0.71 + STRAY;
+      const tiles: [number, number][] = [];
+      for (let v = y0; v <= y1; v++) {
+        for (let u = x0; u <= x1; u++) {
+          const t = v * side + u;
+          if (head[t] < 0) continue;
+          const mx = (u + 0.5) * TILE - half;
+          const mz = (v + 0.5) * TILE - half;
+          const my = Math.max(0, this.heights[Math.min(this.world.size - 1, v * TILE + 8) * this.world.size + Math.min(this.world.size - 1, u * TILE + 8)]);
+          const d = Math.hypot(mx - cam.x, my - cam.y, mz - cam.z);
+          if (tall[t] * zoom < bar * (d - wide * 1.6)) continue;
+          let out = false;
+          for (let q = 0; q < 4 && !out; q++) out = planes[q].normal.x * mx + planes[q].normal.y * my + planes[q].normal.z * mz + planes[q].constant < -wide * 1.8;
+          if (!out) tiles.push([d, t]);
         }
       }
+      // The nearest first, so that if there is not room for all it is the far ones who go without.
+      tiles.sort((p, q) => p[0] - q[0]);
+      for (const [d, t] of tiles) {
+        const lean = zoom / Math.max(1, d - wide * 1.6);
+        for (let s = head[t]; s >= 0; s = next[s]) {
+          const scale = this.height[s];
+          // Too small for its square's distance, without working out where exactly it stands.
+          if (scale * lean < bar) continue;
+          const stay = g.act[s] >= REPLAY_NEW;
+          const wx = (stay ? f.x[s] : f.x[s] + (g.x[s] - f.x[s]) * a) / per;
+          const wy = (stay ? f.y[s] : f.y[s] + (g.y[s] - f.y[s]) * a) / per;
+          const x = wx - half;
+          const z = wy - half;
+          const y = Math.max(0, this.heights[Math.min(this.world.size - 1, wy | 0) * this.world.size + Math.min(this.world.size - 1, wx | 0)]) + scale * 0.5;
+          const px = (scale * zoom) / Math.max(1, Math.sqrt((x - cam.x) ** 2 + (y - cam.y) ** 2 + (z - cam.z) ** 2));
+          if (px < bar) continue;
+          let out = false;
+          for (let q = 0; q < 4 && !out; q++) out = planes[q].normal.x * x + planes[q].normal.y * y + planes[q].normal.z * z + planes[q].constant < -scale * 2.5;
+          if (out) continue;
+          want++;
+          if (n + late.length < limit) take(s);
+        }
+        if (want > limit * 1.6) break;
+      }
     }
+    // Raise the bar quickly when a crowd comes into view, lower it gently when it has gone.
+    if (want > limit) this.body *= Math.min(1.25, Math.sqrt(want / limit) * 1.02);
+    else if (want < limit * 0.8 && this.body > this.settings.body) this.body = Math.max(this.settings.body, this.body / 1.02);
+
+    // Bodies for newcomers, out of seats nobody in view needs.
+    let free = 0;
+    for (let i = 0; i < late.length && i < NEWCOMERS && n < room; i++) {
+      while (free < this.seats && this.used[free] === now) free++;
+      if (free >= this.seats) break;
+      this.settle(free, late[i]);
+      this.used[free] = now;
+      this.list[n++] = free;
+    }
+    this.active = n;
   }
 
-  /** Advance the recording and pose every creature. */
-  update(dt: number): void {
+  /** Advance the recording and pose everyone who has a body. `pixels` is the height of the picture. */
+  update(dt: number, camera: THREE.PerspectiveCamera, pixels: number): void {
     const size = this.world.size;
     const half = size / 2;
     const step = this.paused ? 0 : dt * this.speed; // a paused recording stands still, legs and wings included
     this.clock += step;
     this.uniforms.uTime.value = this.clock % 3600;
-    const r = this.frames > 0 ? this.replay : null;
-    let f0 = 0;
-    let f1 = 0;
-    let a = 0;
-    let moving = false;
-    if (r) {
-      if (!this.paused) {
-        if (this.t >= this.frames - 1) {
-          this.hold += dt;
-          if (this.hold > HOLD_SECONDS) this.restart();
-        } else this.t = Math.min(this.frames - 1, this.t + step * FRAMES_PER_SECOND);
-      }
-      f0 = Math.floor(this.t);
-      f1 = Math.min(this.frames - 1, f0 + 1);
-      a = this.t - f0;
-      moving = f1 !== f0;
-      if (this.applied > f0) this.applied = -1;
-      while (this.applied < f0) {
-        this.applied++;
-        for (const l of this.looksByFrame[this.applied]) this.applyLook(l);
-      }
-    }
-    this.pairUp(f0);
-    const L = this.world.life;
-    // Sickness is known for the end of the recording only, so it shows over its second half.
-    const ill = !r || this.t > this.frames / 2 ? L.ill : null;
+    this.advance(dt, step);
+    this.seat(camera, pixels);
+    if (!this.active) return;
+    const { frames } = this.rec;
+    const f0 = Math.floor(this.t);
+    const f1 = Math.min(frames.length - 1, f0 + 1);
+    const a = this.t - f0;
+    const moving = f1 !== f0;
+    const f = frames[f0];
+    const g = frames[f1];
+    const before = frames[Math.max(0, f0 - 1)];
+    const after = frames[Math.min(frames.length - 1, f1 + 1)];
+    const steps = this.rec.scale;
     const water = this.world.stat.water;
-    const fb = Math.max(0, f0 - 1);
-    const fn = Math.min(this.frames - 1, f1 + 1);
+    for (let n = 0; n < this.active; n++) this.pairUp(this.list[n], f0);
     const E = this.ease;
     const P = this.pose;
     // Smooth curve through the recorded positions, flat where a creature stops so it never overshoots.
@@ -559,42 +816,44 @@ export class CreatureLayer {
     const k2 = part(2.5);
     const k1 = part(1.3);
     const slope = (before: number, after: number) => (before * after <= 0 ? 0 : (2 * before * after) / (before + after));
-    for (let s = 0; s < this.slots; s++) {
+    for (let n = 0; n < this.active; n++) {
+      // `s` is its seat here, `who` its slot in the recording.
+      const s = this.list[n];
+      const who = this.slotAt[s];
+      if (who < 0) {
+        this.shown[s] = 0; // its animal has just gone
+        continue;
+      }
       let x = 0;
       let y = 0;
       let vx = 0;
       let vy = 0;
       let act: number = REPLAY_EMPTY;
       let dying = 0;
-      if (r && s < r.slots) {
-        const a0 = r.act[f0][s];
-        const a1 = r.act[f1][s];
-        if (a0 !== REPLAY_EMPTY && (!moving || (a1 !== REPLAY_EMPTY && !(a1 & REPLAY_NEW)))) {
-          const x0 = r.x[f0][s];
-          const y0 = r.y[f0][s];
-          const dx = r.x[f1][s] - x0;
-          const dy = r.y[f1][s] - y0;
-          const same = moving && !(a0 & REPLAY_NEW) && fb !== f0;
-          const next = moving && fn !== f1 && r.act[fn][s] !== REPLAY_EMPTY && !(r.act[fn][s] & REPLAY_NEW);
-          const mx0 = same ? slope(x0 - r.x[fb][s], dx) : dx;
-          const my0 = same ? slope(y0 - r.y[fb][s], dy) : dy;
-          const mx1 = next ? slope(dx, r.x[fn][s] - r.x[f1][s]) : dx;
-          const my1 = next ? slope(dy, r.y[fn][s] - r.y[f1][s]) : dy;
-          x = (x0 + dx * h1 + mx0 * h2 + mx1 * h3) / r.scale;
-          y = (y0 + dy * h1 + my0 * h2 + my1 * h3) / r.scale;
-          vx = ((dx * d1 + mx0 * d2 + mx1 * d3) / r.scale) * FRAMES_PER_SECOND;
-          vy = ((dy * d1 + my0 * d2 + my1 * d3) / r.scale) * FRAMES_PER_SECOND;
-          act = a0 & 0x7f;
-        } else if (a0 !== REPLAY_EMPTY && a < 0.6) {
-          x = r.x[f0][s] / r.scale; // about to vanish: it dies before the next frame
-          y = r.y[f0][s] / r.scale;
-          act = a0 & 0x7f;
-          dying = a / 0.6;
-        }
-      } else if (!r && s < L.count && L.id[s] !== 0) {
-        x = L.x[s];
-        y = L.y[s];
-        act = L.act[s];
+      const a0 = f.act[who];
+      const a1 = g.act[who];
+      const ill = (a0 & REPLAY_ILL) !== 0;
+      if (a0 !== REPLAY_EMPTY && (!moving || (a1 !== REPLAY_EMPTY && !(a1 & REPLAY_NEW)))) {
+        const x0 = f.x[who];
+        const y0 = f.y[who];
+        const dx = g.x[who] - x0;
+        const dy = g.y[who] - y0;
+        const same = moving && !(a0 & REPLAY_NEW) && before !== f;
+        const next = moving && after !== g && after.act[who] !== REPLAY_EMPTY && !(after.act[who] & REPLAY_NEW);
+        const mx0 = same ? slope(x0 - before.x[who], dx) : dx;
+        const my0 = same ? slope(y0 - before.y[who], dy) : dy;
+        const mx1 = next ? slope(dx, after.x[who] - g.x[who]) : dx;
+        const my1 = next ? slope(dy, after.y[who] - g.y[who]) : dy;
+        x = (x0 + dx * h1 + mx0 * h2 + mx1 * h3) / steps;
+        y = (y0 + dy * h1 + my0 * h2 + my1 * h3) / steps;
+        vx = ((dx * d1 + mx0 * d2 + mx1 * d3) / steps) * FRAMES_PER_SECOND;
+        vy = ((dy * d1 + my0 * d2 + my1 * d3) / steps) * FRAMES_PER_SECOND;
+        act = a0 & REPLAY_ACT;
+      } else if (a0 !== REPLAY_EMPTY && a < 0.6) {
+        x = f.x[who] / steps; // about to vanish: it dies before the next frame
+        y = f.y[who] / steps;
+        act = a0 & REPLAY_ACT;
+        dying = a / 0.6;
       }
       if (act === REPLAY_EMPTY) {
         this.shown[s] = 0;
@@ -614,7 +873,7 @@ export class CreatureLayer {
       const swim = this.swim[s];
       const wing = this.wing[s];
       const flying = AIRBORNE[act] || (wing > FLIGHT && wing > swim && water[cell] === Water.Ocean && !AFLOAT[act]);
-      let floor = close || wetCell ? this.heightAt(x, y) : this.groundY(cell);
+      let floor = close || wetCell ? this.heightAt(x, y) : this.heights[cell];
       let wet = 0;
       const back = this.build[q + 2];
       if (!flying && (floor < 0 || (wetCell && (AFLOAT[act] || water[cell] === Water.Ocean)))) {
@@ -631,9 +890,10 @@ export class CreatureLayer {
       const pace = speed / scale; // body lengths a second
       let turn = 0;
       // Each animal keeps its own time in everything it repeats: no two nod, dig or display together.
-      const own = (s * 0.7548776662) % 1;
+      const own = (who * 0.7548776662) % 1;
       const beat = this.clock * (0.82 + 0.36 * own) + own * 97;
-      const mate = this.partner[s];
+      const friend = this.partner[s];
+      const mate = friend >= 0 ? this.seatOf[friend] : -1;
       let faceX = 0;
       let faceZ = 0;
       let apart = 0;
@@ -644,10 +904,10 @@ export class CreatureLayer {
         apart = Math.sqrt(faceX * faceX + faceZ * faceZ);
         if (apart < 0.05) {
           // On the very same spot: part along a line both agree on.
-          const g = Math.min(s, mate) * 2.4;
-          const side = s < mate ? 1 : -1;
-          faceX = Math.sin(g) * side;
-          faceZ = Math.cos(g) * side;
+          const line = Math.min(who, friend) * 2.4;
+          const side = who < friend ? 1 : -1;
+          faceX = Math.sin(line) * side;
+          faceZ = Math.cos(line) * side;
         } else {
           faceX /= apart;
           faceZ /= apart;
@@ -656,7 +916,7 @@ export class CreatureLayer {
       const facing = (faceX !== 0 || faceZ !== 0) && pace < 0.7;
       if (facing && !flying) {
         // Friends lying or standing together settle side by side; everyone else looks the other in the eye.
-        const beside = act === Act.Bond ? [0.5, 0.1, 0][bondMood(s, mate, this.clock)] * (s < mate ? 1 : -1) : 0;
+        const beside = act === Act.Bond ? [0.5, 0.1, 0][bondMood(who, friend, this.clock)] * (who < friend ? 1 : -1) : 0;
         let d = Math.atan2(faceX, faceZ) + beside * Math.PI - this.heading[s];
         d -= Math.round(d / TAU) * TAU;
         turn = fresh ? d : d * k4;
@@ -683,8 +943,8 @@ export class CreatureLayer {
         head = act === Act.Hunt ? 0.16 : -0.12;
       } else if (act === Act.Graze || act === Act.Scavenge) {
         // Heads come up now and then to look about, each in its own time, and lift to walk on.
-        const look = !close ? 0 : Math.sin(this.clock * 0.37 + s * 1.7) + Math.sin(this.clock * 0.23 + s * 0.9);
-        head = (close ? 0.96 + 0.05 * Math.sin(this.clock * 3.1 + s) : 0.96) * (1 - ramp(1.25, 1.6, look)) * (1 - 0.5 * ramp(0.2, 0.6, pace));
+        const look = !close ? 0 : Math.sin(this.clock * 0.37 + who * 1.7) + Math.sin(this.clock * 0.23 + who * 0.9);
+        head = (close ? 0.96 + 0.05 * Math.sin(this.clock * 3.1 + who) : 0.96) * (1 - ramp(1.25, 1.6, look)) * (1 - 0.5 * ramp(0.2, 0.6, pace));
       } else if (act === Act.Drink) head = 1.03;
       else if (act === Act.Rest) {
         lying = 1 - ramp(0.05, 0.25, pace);
@@ -708,7 +968,7 @@ export class CreatureLayer {
         stride = Math.max(stride, 0.35 + 0.4 * lunge);
         gap = 1.24;
       } else if (act === Act.Bond) {
-        const mood = bondMood(s, mate, this.clock);
+        const mood = bondMood(who, friend, this.clock);
         if (mood === 0) {
           // Lying flank to flank, a head across the other's back.
           lying = 1 - ramp(0.1, 0.35, pace);
@@ -716,7 +976,7 @@ export class CreatureLayer {
           gap = 0.5;
         } else if (mood === 1) {
           // Standing shoulder to shoulder, nibbling at the other's neck by turns.
-          const mine = ramp(-0.1, 0.4, Math.sin(this.clock * 0.35 + (mate + s) + (s < mate ? 0 : Math.PI)));
+          const mine = ramp(-0.1, 0.4, Math.sin(this.clock * 0.35 + (friend + who) + (who < friend ? 0 : Math.PI)));
           head = -0.1 + 0.3 * mine + 0.06 * mine * Math.sin(beat * 9);
           gap = 1.02;
         } else {
@@ -755,7 +1015,7 @@ export class CreatureLayer {
         run = Math.max(run, charge);
         stride = Math.max(stride, 0.3 + 0.7 * charge);
       }
-      if (ill !== null && s < L.count && ill[s] > 0 && act !== Act.Flee) {
+      if (ill && act !== Act.Flee) {
         // Sick: head hanging, dragging its feet.
         head = Math.max(head, 0.42 + 0.04 * Math.sin(beat));
         run *= 0.5;
@@ -776,13 +1036,13 @@ export class CreatureLayer {
       let altitude = 0;
       const rate = step > 0 && !fresh ? turn / step : 0;
       if (air > 0) {
-        const high = (1.3 + 0.9 * (((s * 0.618) % 1) + 0.25 * Math.sin(this.clock * 0.6 + s))) * scale + 1.2;
+        const high = (1.3 + 0.9 * (((who * 0.618) % 1) + 0.25 * Math.sin(this.clock * 0.6 + who))) * scale + 1.2;
         const before = E[e + Ease.Altitude];
         altitude = to(Ease.Altitude, flying ? high : 0, k1);
         const climb = step > 0 && !fresh ? (altitude - before) / step : 0;
         to(Ease.Pitch, Math.max(-0.5, Math.min(0.5, (-climb / Math.max(1, speed + scale)) * 0.8)) * air, k4);
         // Beat hard to climb, then hold the wings still and glide.
-        const glide = ramp(-0.1, 0.5, Math.sin(this.clock * 0.55 + s * 2.1));
+        const glide = ramp(-0.1, 0.5, Math.sin(this.clock * 0.55 + who * 2.1));
         to(Ease.Beat, clamp01(1 - 0.85 * glide + climb * 0.4), k2);
         this.flap[s] = (this.flap[s] + step * (5 + 9 / Math.sqrt(1 + scale)) * (0.35 + 0.65 * E[e + Ease.Beat])) % (Math.PI * 2);
       } else {
@@ -794,7 +1054,7 @@ export class CreatureLayer {
         to(Ease.Roll, Math.max(-0.9, Math.min(0.9, -rate * (0.35 * air + 0.035 * E[e + Ease.Run]))), k4);
       } else E[e + Ease.Roll] = 0;
       if (close) {
-        const lookAbout = Math.max(0, Math.sin(this.clock * 0.31 + s * 2.3) - 0.55) * Math.sin(this.clock * 0.77 + s * 4.1) * 1.6;
+        const lookAbout = Math.max(0, Math.sin(this.clock * 0.31 + who * 2.3) - 0.55) * Math.sin(this.clock * 0.77 + who * 4.1) * 1.6;
         to(Ease.Glance, pace < 0.25 && head < 0.3 && !flying ? lookAbout : 0, k2);
         const reach = 0.35 * scale;
         const level = (1 - clamp01(E[e + Ease.Wet] * 2)) * (1 - air);
@@ -869,18 +1129,24 @@ export class CreatureLayer {
       // On the ground, where wings are folded, the same two numbers work the forefeet.
       P[o + 15] = air > 0 ? E[e + Ease.Beat] : E[e + Ease.Paws];
       P[o + 16] = air > 0 ? this.flap[s] : (beat * 11) % TAU;
-      P[o + 17] = E[e + Ease.Roll] + ramp(0.2, 1, dying) * (s & 1 ? 1.25 : -1.25) * (1 - E[e + Ease.Wet]);
+      P[o + 17] = E[e + Ease.Roll] + ramp(0.2, 1, dying) * (who & 1 ? 1.25 : -1.25) * (1 - E[e + Ease.Wet]);
       P[o + 18] = E[e + Ease.Pitch];
       P[o + 19] = E[e + Ease.Glance];
     }
   }
 
   /** Choose a body for everyone in view and hand their poses to the graphics card. */
-  private fill(camera: THREE.PerspectiveCamera, pixels: number): void {
+  private fill(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera): void {
+    this.sendLooks(renderer);
+    // Everyone has a body from `body` pixels up; the points take the rest, by the same measure.
+    const body = this.body * 1.04;
+    const picture = renderer.getRenderTarget() ?? renderer.domElement;
+    const pixels = picture.height;
     this.frustum.setFromProjectionMatrix(this.m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const c = camera.matrixWorld.elements;
     // Pixels covered by something one unit tall, one unit away.
     const zoom = (camera.projectionMatrix.elements[5] * pixels) / 2;
+    this.crowd.aim(zoom, body, Math.max(1, pixels / 1100), picture.width * pixels);
     const near = this.settings.near * this.strict;
     const mid = this.settings.mid * this.strict;
     const n = [0, 0, 0];
@@ -906,10 +1172,8 @@ export class CreatureLayer {
     const puff = this.dust.geometry.userData as { data: THREE.InstancedInterleavedBuffer; room: number };
     const dd = puff.data.array as Float32Array;
     let wantNear = 0;
-    // However many animals there are, a device draws only so many distant specks: an even sample of them, always the same ones.
-    const share = this.settings.farMax / Math.max(1, this.specks);
-    let specks = 0;
-    for (let s = 0; s < this.slots; s++) {
+    for (let i = 0; i < this.active; i++) {
+      const s = this.list[i];
       if (!this.shown[s]) continue;
       const o = s * POSE_FLOATS;
       const scale = P[o + 5];
@@ -923,16 +1187,13 @@ export class CreatureLayer {
       const dy = this.ball.center.y - c[13];
       const dz = P[o + 2] - c[14];
       const px = (scale * zoom) / Math.max(1, Math.sqrt(dx * dx + dy * dy + dz * dz));
+      if (px < body) continue;
       // A little slack either side of the line stops bodies flickering between levels.
       const was = this.level[s];
       let k = px > near * (was === 0 ? 0.92 : 1.05) ? 0 : px > mid * (was <= 1 ? 0.92 : 1.05) ? 1 : 2;
       if (k === 0) wantNear++;
       while (k < 2 && n[k] >= rooms[k]) k++;
       this.level[s] = k;
-      if (px < 7) {
-        specks++;
-        if (share < 1 && ((s * 0.6180339887) % 1) > share) continue;
-      }
       const to = arrays[k];
       const at = n[k]++ * POSE_FLOATS;
       for (let i = 0; i < POSE_FLOATS; i++) to[at + i] = P[o + i];
@@ -973,10 +1234,10 @@ export class CreatureLayer {
       }
     }
     // Dust hangs where feet are scuffing hard: fighting, charging, digging.
-    const f0 = this.frames > 0 ? Math.floor(this.t) : 0;
-    const acts = this.frames > 0 ? this.replay!.act[f0] : this.world.life.act;
-    for (let s = 0; s < acts.length && nd < puff.room; s++) {
-      const act = acts[s] & 0x7f;
+    const acts = this.rec.frames[Math.floor(this.t)].act;
+    for (let i = 0; i < this.active && nd < puff.room; i++) {
+      const s = this.list[i];
+      const act = acts[this.slotAt[s]] & REPLAY_ACT;
       if ((act !== Act.Fight && act !== Act.Mob && act !== Act.Craft) || !this.shown[s] || this.level[s] > 1) continue;
       const o = s * POSE_FLOATS;
       if (P[o + 13] > 0.2 || P[o + 14] > 0) continue;
@@ -991,7 +1252,6 @@ export class CreatureLayer {
       dd[at + 6] = 1 - dark;
     }
     // In a crowd, ask for a bigger size on screen before spending a detailed body on it.
-    this.specks = specks;
     const over = Math.max(wantNear / this.settings.nearMax, n[1] / this.settings.midMax);
     if (over > 1) this.strict = Math.min(8, this.strict * 1.06);
     else if (over < 0.75 && this.strict > 1) this.strict = Math.max(1, this.strict / 1.03);
@@ -1019,6 +1279,7 @@ export class CreatureLayer {
       m.geometry.dispose();
       m.material.dispose();
     }
+    this.crowd.dispose();
     this.looks.dispose();
   }
 }

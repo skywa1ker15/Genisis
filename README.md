@@ -25,7 +25,7 @@ The workflow **Daily island** (`.github/workflows/island.yml`) runs about every 
 2. Simulates the world up to "now" — ten world years per real day, so each run advances a little over a year. The day's picture and statistics are updated by each run. Missed time is made up by the next runs: one run simulates up to three real days' worth, or 5 hours of computing, whichever comes first.
 3. Draws today's top-down picture of the island (terrain, vegetation, water, fires, storms and every creature) as a PNG.
 4. Saves everything back to `world-data` as a single commit, so the branch never grows without bound.
-5. Builds the static app and publishes it, with the world data, to GitHub Pages.
+5. Builds the static app and publishes it, with the world data, to GitHub Pages. Visitors never download the whole world: a small `view.bin.gz` draws the island, `replay.bin.gz` plays while it arrives, and exact fields, single animals (`life/`) and family records are fetched only when somebody asks for them (`packages/engine/src/view.ts`). Background workers prepare the picture, and the graphics card moves the crowd, so the page's own work follows what is in view, not how many animals are alive.
 
 Nothing outside GitHub is used: no database, no API key, no AI. The site has five pages:
 

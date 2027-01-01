@@ -32,6 +32,35 @@ function serviceWorkerManifest(): Plugin {
   };
 }
 
+/**
+ * The published page asks for the world the moment it opens, while the app itself is still on its way;
+ * api.ts picks the answers up. Only on GitHub Pages: elsewhere a login comes first.
+ */
+function earlyWorld(): Plugin {
+  return {
+    name: 'genesis-early-world',
+    transformIndexHtml: {
+      order: 'post',
+      handler: (html, { path }) =>
+        process.env.VITE_GENESIS_STATIC !== '1' || !path.endsWith('index.html') || path.length > '/index.html'.length
+          ? html
+          : html.replace(
+              '<meta charset="utf-8" />',
+              `<meta charset="utf-8" />
+    <script>
+      if (!/[?&]preview/.test(location.search)) {
+        const head = fetch('data/head.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error('No world'))));
+        const view = head.then((h) => fetch('data/view.bin.gz?h=' + h.sha256.slice(0, 16))).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('No view'))));
+        head.catch(() => {});
+        view.catch(() => {});
+        globalThis.genesisEarly = { head, view };
+      }
+    </script>`,
+            ),
+    },
+  };
+}
+
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   // The static GitHub Pages build lives under /<repository>/, so it uses relative URLs.
@@ -54,5 +83,6 @@ export default defineConfig({
     },
   },
   server: { proxy: { '/api': 'http://127.0.0.1:8788' } },
-  plugins: [serviceWorkerManifest()],
+  worker: { format: 'es' },
+  plugins: [serviceWorkerManifest(), earlyWorld()],
 });

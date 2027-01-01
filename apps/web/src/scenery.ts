@@ -4,6 +4,7 @@
  * it reads or changes the world.
  */
 import * as THREE from 'three';
+import { DEPTH_RANGE, OPAQUE_DEPTH, SHORE_RANGE } from './ground-maps.ts';
 import type { SurfaceTextures } from './textures.ts';
 
 export type Tier = 'low' | 'medium' | 'high';
@@ -202,13 +203,6 @@ export interface Sea {
     uSize: { value: number };
   };
 }
-
-/** How far above or below sea level the stored depth reaches (in scene units). */
-export const DEPTH_RANGE = 24;
-/** Water this deep hides the floor completely, which is then neither drawn nor blended. */
-export const OPAQUE_DEPTH = 21;
-/** How far out from the shore the stored distance reaches (in cells). */
-export const SHORE_RANGE = 32;
 
 /**
  * The sea: chop at several scales, the real sky reflected more strongly at glancing angles, sun

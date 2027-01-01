@@ -16,3 +16,4 @@ export * from './mind.ts';
 export * from './annals.ts';
 export * from './observatory.ts';
 export * from './history.ts';
+export * from './view.ts';
